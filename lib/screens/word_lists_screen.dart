@@ -232,11 +232,7 @@ class _WordListsScreenState extends State<WordListsScreen> {
         subtitle: Text(
           '${l.words.length} words · ${l.sentences.length} sentences${missing > 0 ? ' · $missing to generate' : ''}',
         ),
-        trailing: IconButton(
-          tooltip: 'Delete list',
-          icon: const Icon(Icons.delete_outline),
-          onPressed: () => _delete(l),
-        ),
+        trailing: IconButton(tooltip: 'Delete list', icon: const Icon(Icons.delete), onPressed: () => _delete(l)),
         onTap: () => _openEditor(l),
       ),
     );
@@ -342,30 +338,25 @@ class _WordListEditorScreenState extends State<WordListEditorScreen> {
     await _save(list.copyWith(words: [...list.words, ...added]));
   }
 
-  /// The language a word would move to: whichever of the pair it is not in.
-  String _otherLanguage(AppSettings s, String language) =>
-      language == s.targetLanguage ? s.knownLanguage : s.targetLanguage;
-
-  Future<void> _flipLanguage(WordListWord w) async {
-    final list = _list;
-    if (list == null) return;
-    final s = context.read<AppState>().settings;
-    final known = s.knownLanguage;
-    final target = s.targetLanguage;
-    final next = w.language == target ? known : target;
-    await _save(
-      list.copyWith(
-        words: [
-          for (final e in list.words)
-            if (e.text == w.text) e.copyWith(language: next) else e,
-        ],
-      ),
-    );
-  }
-
   Future<void> _removeWord(WordListWord w) async {
     final list = _list;
     if (list == null) return;
+    // Confirmed only when there is something to lose. A word that has been
+    // generated for takes its sentences with it, which is not recoverable
+    // without paying for them again; a word typed a moment ago and not yet
+    // generated for costs one retype, and a dialog on every removal is friction
+    // while a list is still being curated.
+    final count = list.countFor(w.text);
+    if (count > 0) {
+      final ok = await showYesNoDialog(
+        context,
+        title: 'Delete "${w.text}"?',
+        message:
+            'Its $count generated ${count == 1 ? 'sentence' : 'sentences'} go with it, and would have to be '
+            'generated again.',
+      );
+      if (ok != true || !mounted) return;
+    }
     // Its sentences go with it: they drill a word the list no longer has, and
     // leaving them would keep them in the subject with no way to see why.
     await _save(
@@ -581,6 +572,31 @@ class _WordListEditorScreenState extends State<WordListEditorScreen> {
     );
   }
 
+  /// `<language>: <word>` — the language muted, the word plain, a dash where
+  /// that side is not known yet.
+  Widget _wordLine(BuildContext context, String language, String value) {
+    final scheme = Theme.of(context).colorScheme;
+    return Text.rich(
+      TextSpan(
+        children: [
+          TextSpan(
+            text: '$language: ',
+            style: TextStyle(color: scheme.onSurfaceVariant),
+          ),
+          TextSpan(text: value.isEmpty ? '—' : value),
+        ],
+      ),
+    );
+  }
+
+  /// The known-language form: what the generation reported, else the word
+  /// itself when that is the box it was typed into.
+  String _knownFormOf(WordListWord w, AppSettings s) =>
+      w.normalizedKnown.isNotEmpty ? w.normalizedKnown : (w.language == s.targetLanguage ? '' : w.text);
+
+  String _targetFormOf(WordListWord w, AppSettings s) =>
+      w.normalizedTarget.isNotEmpty ? w.normalizedTarget : (w.language == s.targetLanguage ? w.text : '');
+
   Widget _body(BuildContext context, AppState state, AppSettings s, WordList list) {
     final scheme = Theme.of(context).colorScheme;
     final needs = _needs(more: false);
@@ -628,32 +644,34 @@ class _WordListEditorScreenState extends State<WordListEditorScreen> {
 
         if (list.words.isNotEmpty) ...[
           Text('Words (${list.words.length})', style: Theme.of(context).textTheme.titleMedium),
-          // Each row names the language the word was typed in and offers to move
-          // it to the other one. That used to be "tap a word to switch its
-          // language" over rows that did it invisibly — a gesture nothing
-          // advertised, for a fix-up ("I typed this in the wrong box") the two
-          // boxes make rare. A button that says where the word would go needs no
-          // explaining, and it is worth keeping over delete-and-retype because a
-          // word's generated sentences go with it when it is deleted.
+          // A row is the word in **both** languages and its sentence count, one
+          // per line. Earlier versions put the word on one line and the language
+          // it was typed in on the next, which reads as a label for the word
+          // rather than as one half of a pair — and said nothing about the other
+          // half, which is the one the learner cannot supply. Before a
+          // generation the typed side is filled and the other is a dash; the
+          // generation fills both, since the model normalizes the word and
+          // reports it in each language anyway.
           for (final w in list.words)
             ListTile(
               dense: true,
-              title: Text(w.text),
-              subtitle: Text(
-                '${w.language}'
-                '${w.normalizedTarget.isEmpty ? '' : ' · ${w.normalizedTarget} — ${w.normalizedKnown}'}'
-                ' · ${list.countFor(w.text)} sentences',
-              ),
-              trailing: Row(
-                mainAxisSize: MainAxisSize.min,
+              title: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  IconButton(
-                    tooltip: 'Move to ${_otherLanguage(s, w.language)}',
-                    icon: const Icon(Icons.swap_horiz),
-                    onPressed: _busy ? null : () => _flipLanguage(w),
+                  _wordLine(context, s.knownLanguage, _knownFormOf(w, s)),
+                  _wordLine(context, s.targetLanguage, _targetFormOf(w, s)),
+                  Text(
+                    list.countFor(w.text) == 0
+                        ? 'no sentences yet'
+                        : '${list.countFor(w.text)} ${list.countFor(w.text) == 1 ? 'sentence' : 'sentences'}',
+                    style: Theme.of(context).textTheme.bodySmall,
                   ),
-                  IconButton(icon: const Icon(Icons.close), onPressed: _busy ? null : () => _removeWord(w)),
                 ],
+              ),
+              trailing: IconButton(
+                tooltip: 'Delete word',
+                icon: const Icon(Icons.delete),
+                onPressed: _busy ? null : () => _removeWord(w),
               ),
             ),
           const SizedBox(height: 16),
