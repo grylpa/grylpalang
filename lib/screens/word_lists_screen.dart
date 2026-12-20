@@ -323,8 +323,10 @@ class _WordListEditorScreenState extends State<WordListEditorScreen> {
     if (list == null) return;
     final raw = ctrl.text;
     if (raw.trim().isEmpty) return;
-    // One per line, so a pasted column of words lands in one go; a line with
-    // commas is split too, since that is the other way a list arrives.
+    // Several words at once: split on commas, semicolons and newlines, so
+    // "run, eat, sleep" is three words and a pasted column is however many
+    // lines it has. No hint says so — the box takes one word perfectly well
+    // and the separators are there for whoever reaches for them.
     final incoming = [
       for (final line in raw.split(RegExp(r'[\n,;]')))
         if (line.trim().isNotEmpty) line.trim(),
@@ -564,7 +566,6 @@ class _WordListEditorScreenState extends State<WordListEditorScreen> {
       decoration: InputDecoration(
         border: const OutlineInputBorder(),
         labelText: 'Word in $language',
-        helperText: 'One per line — a pasted list is added in one go',
         suffixIcon: IconButton(
           icon: const Icon(Icons.add),
           onPressed: _busy ? null : () => _addTypedWords(language, controller),
