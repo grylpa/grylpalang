@@ -28,6 +28,8 @@ import '../widgets/voice_picker.dart';
 import '../state/app_state.dart';
 import '../widgets.dart';
 import '../models/app_tab.dart';
+import '../models/word_list.dart';
+import 'word_lists_screen.dart';
 
 /// Speech rate passed to flutter_tts for source-clip synthesis.
 ///
@@ -265,7 +267,7 @@ class _SentenceBankTabState extends State<SentenceBankTab> with AutomaticKeepAli
       final appState = context.read<AppState>();
       final url = appState.settings.sentenceBankUrl;
       final shuffle = appState.settings.sentenceBankShuffle;
-      final bank = await _service.loadBank(url: url);
+      final bank = await _service.loadBank(url: url, targetLang: appState.settings.targetLanguage);
       if (!mounted) return;
 
       // Inject the "Active words" subject from notification history (and seed its
@@ -796,6 +798,19 @@ class _SentenceBankTabState extends State<SentenceBankTab> with AutomaticKeepAli
     final bank = _bank;
     if (bank == null) return;
     final all = _sortedSubjectNames;
+    // Word-list subjects are shown **only** inside their "My words" group, not
+    // also as top-level rows. Every subject is normally listed flat with the
+    // meta groups expandable over them, which for the bank's own groups is
+    // right (a subject can belong to several, and it existed before any group
+    // did) — but a word list exists only because it is a word list, so the
+    // second row is pure duplication: the same name, the same checkbox, twice
+    // in one sheet. The filter is on display alone; selection, the counts and
+    // "Check all" still work on every leaf.
+    final grouped = _metaChildren(kWordListsGroup).toSet();
+    final rowNames = [
+      for (final n in all)
+        if (!grouped.contains(n)) n,
+    ];
     final targetLang = context.read<AppState>().settings.targetLanguage;
     final working = {..._selectedSubjects};
     // Per-sentence "mastered" exclusions the sheet mutates; committed on Done.
@@ -865,9 +880,9 @@ class _SentenceBankTabState extends State<SentenceBankTab> with AutomaticKeepAli
                   Flexible(
                     child: ListView.builder(
                       shrinkWrap: true,
-                      itemCount: all.length,
+                      itemCount: rowNames.length,
                       itemBuilder: (_, i) {
-                        final name = all[i];
+                        final name = rowNames[i];
                         final isMeta = bank.subjects[name] is MetaSubject;
                         final imp = _importance[name] ?? 1;
                         // Leaf subjects expand to per-sentence checkboxes; the
@@ -2334,6 +2349,8 @@ class _SentenceBankTabState extends State<SentenceBankTab> with AutomaticKeepAli
             _importDeviceFile();
           case 'manage':
             _showManageFilesSheet();
+          case 'words':
+            _openWordLists();
           case 'format':
             _openFormatGuide();
           case 'template':
@@ -2348,6 +2365,7 @@ class _SentenceBankTabState extends State<SentenceBankTab> with AutomaticKeepAli
         item('url', Icons.link, 'Sentence bank URL'),
         item('load', Icons.upload_file, 'Load file from device'),
         item('manage', Icons.folder_open, 'Manage loaded files'),
+        item('words', Icons.spellcheck, 'Word lists'),
         item('format', Icons.help_outline, 'Sentence bank format'),
         item('template', Icons.email_outlined, 'Email starter template'),
         // Greyed rather than hidden when nothing is selected: an item that
@@ -2355,6 +2373,28 @@ class _SentenceBankTabState extends State<SentenceBankTab> with AutomaticKeepAli
         item('export', Icons.forward_to_inbox, 'Email selected sentences', enabled: _selectedSubjects.isNotEmpty),
       ],
     );
+  }
+
+  /// Opens the Word lists screen and reloads the bank if anything changed
+  /// there, since a generation adds (or a delete removes) a subject.
+  Future<void> _openWordLists() async {
+    final bank = _bank;
+    final ownSubjects = _metaChildren(kWordListsGroup).toSet();
+    final changed = await Navigator.of(context).push<bool>(
+      MaterialPageRoute<bool>(
+        builder: (_) => WordListsScreen(
+          // The word lists' own subjects are excluded — they are in the bank
+          // precisely because they are word lists, and the screen checks a
+          // name against the other lists itself. Leaving them in would refuse
+          // every rename, including one that keeps the name.
+          reservedNames: [
+            for (final n in bank?.subjectNames ?? const <String>[])
+              if (n != kWordListsGroup && !ownSubjects.contains(n)) n,
+          ],
+        ),
+      ),
+    );
+    if (changed == true && mounted) context.read<AppState>().triggerSentenceBankReload();
   }
 
   /// Opens the bundled sentence-bank format guide (Markdown).

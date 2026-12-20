@@ -182,6 +182,34 @@ class _ListenTabState extends State<ListenTab> with AutomaticKeepAliveClientMixi
 
   // ── Loading ───────────────────────────────────────────────────────────────
 
+  /// Last seen [AppState.sentenceBankReloadToken] — see the refresh in `build`.
+  int _lastBankToken = 0;
+
+  /// Re-reads the bank and keeps nothing else: the selection is pruned to the
+  /// subjects that still exist, the playlist and position are left alone.
+  Future<void> _refreshBankSubjects() async {
+    if (_loading) return;
+    try {
+      final state = context.read<AppState>();
+      final bank = await _bankService.loadBank(
+        url: state.settings.sentenceBankUrl,
+        targetLang: state.settings.targetLanguage,
+      );
+      if (!mounted) return;
+      final available = {
+        for (final n in bank.subjectNames)
+          if (bank.subjects[n] is! MetaSubject) n,
+      };
+      setState(() {
+        _bank = bank;
+        _selectedSubjects.removeWhere((n) => !available.contains(n));
+      });
+    } catch (_) {
+      // A failed refresh leaves the bank it already has — there is nothing for
+      // the learner to do about it and the mode goes on working.
+    }
+  }
+
   Future<void> _load() async {
     setState(() {
       _loading = true;
@@ -189,7 +217,10 @@ class _ListenTabState extends State<ListenTab> with AutomaticKeepAliveClientMixi
     });
     try {
       final state = context.read<AppState>();
-      final bank = await _bankService.loadBank(url: state.settings.sentenceBankUrl);
+      final bank = await _bankService.loadBank(
+        url: state.settings.sentenceBankUrl,
+        targetLang: state.settings.targetLanguage,
+      );
       if (!mounted) return;
 
       final available = {
@@ -1765,6 +1796,19 @@ class _ListenTabState extends State<ListenTab> with AutomaticKeepAliveClientMixi
         if (mounted) _checkSpeechAvailability(s);
       });
     }
+    // A word list generated (or deleted) in the Sentences tab adds or removes a
+    // bank subject, and this tab would otherwise not see it until the next app
+    // start — the same gap a newly loaded device file falls into. Only the
+    // subject list is refreshed: a full [_load] resets the index and seeks,
+    // which would interrupt a live session for a change that does not touch it.
+    final reloadToken = context.select<AppState, int>((st) => st.sentenceBankReloadToken);
+    if (reloadToken != _lastBankToken) {
+      _lastBankToken = reloadToken;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _refreshBankSubjects();
+      });
+    }
+
     final cfg = _playlistSig(s);
     if (cfg != _lastCfgSig) {
       _lastCfgSig = cfg;

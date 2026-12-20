@@ -1,0 +1,703 @@
+import 'dart:math';
+
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../models/app_settings.dart';
+import '../models/word_list.dart';
+import '../services/ai_service.dart';
+import '../services/sentence_bank_service.dart';
+import '../state/app_state.dart';
+import '../widgets.dart';
+
+/// Word lists: the learner's own words, turned into Sentence Bank subjects on
+/// demand.
+///
+/// Pushed from the Sentences ⋮ menu rather than given a tab, the same call the
+/// notification history screen makes: it is where material is *made*, visited
+/// when a word is collected and not while studying, so it would spend one of
+/// six destinations to sit idle. Pushing also means Back returns to the tab
+/// that opened it.
+///
+/// Everything here is on demand. Nothing generates on a timer, nothing is
+/// scheduled, and no notification is ever involved — that is the whole point of
+/// the feature existing beside the Active tab rather than inside it.
+class WordListsScreen extends StatefulWidget {
+  /// Subject names already in the bank. A list's name becomes a subject name,
+  /// so one that collides would be merged into the bank's own subject by
+  /// `_mergeBankMaps` — the sentences would play, filed under someone else's
+  /// subject, and deleting the list would not take them away.
+  final List<String> reservedNames;
+
+  const WordListsScreen({super.key, required this.reservedNames});
+
+  @override
+  State<WordListsScreen> createState() => _WordListsScreenState();
+}
+
+class _WordListsScreenState extends State<WordListsScreen> {
+  late final SentenceBankService _service = SentenceBankService(SharedPreferencesAsync());
+  List<WordList> _lists = const [];
+  bool _loading = true;
+
+  /// Set by anything that changed a list, and returned to the caller so it can
+  /// reload the bank only when there is a reason to.
+  bool _changed = false;
+
+  String get _targetLang => context.read<AppState>().settings.targetLanguage;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final lists = await _service.loadWordLists(_targetLang);
+    if (!mounted) return;
+    setState(() {
+      _lists = lists;
+      _loading = false;
+    });
+  }
+
+  /// Names a new list may not take: the bank's own subjects plus the other
+  /// lists, compared case-insensitively because two subjects differing only in
+  /// case read as the same row in the picker.
+  Set<String> _taken({String? except}) => {
+    for (final n in widget.reservedNames) n.trim().toLowerCase(),
+    for (final l in _lists)
+      if (l.id != except) l.name.trim().toLowerCase(),
+  };
+
+  Future<void> _newList() async {
+    final name = await _askName(initial: '');
+    if (name == null || !mounted) return;
+    final s = context.read<AppState>().settings;
+    final list = WordList(
+      id: DateTime.now().microsecondsSinceEpoch.toString(),
+      name: name,
+      perWord: 3,
+      knownLanguage: s.knownLanguage.trim().isEmpty ? 'English' : s.knownLanguage.trim(),
+      words: const [],
+      sentences: const [],
+    );
+    final lists = await _service.saveWordList(_targetLang, list);
+    if (!mounted) return;
+    setState(() {
+      _lists = lists;
+      _changed = true;
+    });
+    await _openEditor(list);
+  }
+
+  Future<String?> _askName({required String initial, String? exceptId}) async {
+    final ctrl = TextEditingController(text: initial);
+    String? error;
+    final name = await showDialog<String>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialog) => AlertDialog(
+          title: const Text('List name'),
+          content: TextField(
+            controller: ctrl,
+            autofocus: true,
+            decoration: InputDecoration(
+              // The name is also the subject name, which is the only reason it
+              // has to be unique — say so rather than only refusing.
+              helperText: 'Shown as a subject in the Sentences picker',
+              errorText: error,
+            ),
+            onSubmitted: (_) => Navigator.pop(ctx, ctrl.text.trim()),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+            FilledButton(
+              onPressed: () {
+                final v = ctrl.text.trim();
+                if (v.isEmpty) return setDialog(() => error = 'Give the list a name');
+                if (_taken(except: exceptId).contains(v.toLowerCase())) {
+                  return setDialog(() => error = 'A subject with that name already exists');
+                }
+                Navigator.pop(ctx, v);
+              },
+              child: const Text('OK'),
+            ),
+          ],
+        ),
+      ),
+    );
+    return (name == null || name.isEmpty) ? null : name;
+  }
+
+  Future<void> _openEditor(WordList list) async {
+    final updated = await Navigator.of(context).push<bool>(
+      MaterialPageRoute<bool>(
+        builder: (_) => WordListEditorScreen(
+          listId: list.id,
+          onRename: (id, current) => _askName(initial: current, exceptId: id),
+        ),
+      ),
+    );
+    if (updated == true) _changed = true;
+    await _load();
+  }
+
+  Future<void> _delete(WordList list) async {
+    final ok = await showYesNoDialog(
+      context,
+      title: 'Delete "${list.name}"?',
+      message:
+          'Its ${list.words.length} words and ${list.sentences.length} generated sentences are removed, and the '
+          'subject disappears from the Sentences and Listen pickers. The words themselves can be typed again; the '
+          'sentences would have to be generated again.',
+    );
+    if (ok != true || !mounted) return;
+    final lists = await _service.removeWordList(_targetLang, list.id);
+    if (!mounted) return;
+    setState(() {
+      _lists = lists;
+      _changed = true;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final targetLang = context.select<AppState, String>((s) => s.settings.targetLanguage);
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) Navigator.of(context).pop(_changed);
+      },
+      child: Scaffold(
+        appBar: AppBar(title: const Text('Word lists')),
+        floatingActionButton: FloatingActionButton.extended(
+          onPressed: _loading ? null : _newList,
+          icon: const Icon(Icons.add),
+          label: const Text('New list'),
+        ),
+        body: _loading
+            ? const Center(child: CircularProgressIndicator())
+            : Column(
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+                    child: Text(
+                      _lists.isEmpty
+                          ? 'Collect words you want to drill, then generate sentences from them. Each list becomes '
+                                'a subject you can play in Sentences and Listen — nothing is scheduled and no '
+                                'notification is involved.'
+                          : 'Each list is a subject in the Sentences and Listen pickers, grouped under '
+                                '"$kWordListsGroup". Sentences are in $targetLang.',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ),
+                  Expanded(
+                    child: ListView.builder(
+                      itemCount: _lists.length,
+                      itemBuilder: (_, i) {
+                        final l = _lists[i];
+                        final missing = l.words.fold<int>(0, (a, w) => a + max(0, l.perWord - l.countFor(w.text)));
+                        return Card(
+                          margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                          child: ListTile(
+                            leading: Icon(Icons.list_alt_outlined, color: Theme.of(context).colorScheme.primary),
+                            title: Text(l.name),
+                            subtitle: Text(
+                              '${l.words.length} words · ${l.sentences.length} sentences'
+                              '${missing > 0 ? ' · $missing to generate' : ''}',
+                            ),
+                            trailing: IconButton(
+                              tooltip: 'Delete list',
+                              icon: const Icon(Icons.delete_outline),
+                              onPressed: () => _delete(l),
+                            ),
+                            onTap: () => _openEditor(l),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                  const AiActivityBanner(),
+                ],
+              ),
+      ),
+    );
+  }
+}
+
+/// One list: its words, how many sentences each gets, and the two Generate
+/// buttons.
+class WordListEditorScreen extends StatefulWidget {
+  final String listId;
+
+  /// Renaming is the owner's job — it is the only edit that has to be checked
+  /// against every other list and against the bank's subjects.
+  final Future<String?> Function(String id, String current) onRename;
+
+  const WordListEditorScreen({super.key, required this.listId, required this.onRename});
+
+  @override
+  State<WordListEditorScreen> createState() => _WordListEditorScreenState();
+}
+
+class _WordListEditorScreenState extends State<WordListEditorScreen> {
+  late final SentenceBankService _service = SentenceBankService(SharedPreferencesAsync());
+  // One box per language rather than one box and a language switch. The word
+  // itself says which language it is in, so choosing the box you type into is
+  // the whole decision — the same shape the add-word panel uses, where the two
+  // fields are the choice and exactly one of them is filled.
+  final TextEditingController _knownCtrl = TextEditingController();
+  final TextEditingController _targetCtrl = TextEditingController();
+
+  WordList? _list;
+  bool _loading = true;
+  bool _changed = false;
+
+  /// Non-null while a generation is running: the text under the buttons.
+  String? _progress;
+  bool _busy = false;
+
+  /// At most this many sentences are asked for in one request. 24 is what the
+  /// Listen generators settled on for the same reason — it is as much as a
+  /// model reliably returns in one answer before the tail starts thinning —
+  /// and it is the sentence count rather than the word count that matters,
+  /// since a word at ×6 costs six sentences of the reply.
+  static const int _kSentencesPerRequest = 24;
+
+  String get _targetLang => context.read<AppState>().settings.targetLanguage;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void dispose() {
+    _knownCtrl.dispose();
+    _targetCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    final lists = await _service.loadWordLists(_targetLang);
+    if (!mounted) return;
+    setState(() {
+      _list = lists.where((l) => l.id == widget.listId).firstOrNull;
+      _loading = false;
+    });
+  }
+
+  Future<void> _save(WordList next) async {
+    await _service.saveWordList(_targetLang, next);
+    if (!mounted) return;
+    setState(() {
+      _list = next;
+      _changed = true;
+    });
+  }
+
+  // ── Words ─────────────────────────────────────────────────────────────────
+
+  /// Adds whatever is in [ctrl] as words written in [language].
+  Future<void> _addTypedWords(String language, TextEditingController ctrl) async {
+    final list = _list;
+    if (list == null) return;
+    final raw = ctrl.text;
+    if (raw.trim().isEmpty) return;
+    // One per line, so a pasted column of words lands in one go; a line with
+    // commas is split too, since that is the other way a list arrives.
+    final incoming = [
+      for (final line in raw.split(RegExp(r'[\n,;]')))
+        if (line.trim().isNotEmpty) line.trim(),
+    ];
+    final have = {for (final w in list.words) w.text.toLowerCase()};
+    final added = <WordListWord>[];
+    for (final w in incoming) {
+      if (!have.add(w.toLowerCase())) continue;
+      added.add(WordListWord(text: w, language: language));
+    }
+    ctrl.clear();
+    if (added.isEmpty) return;
+    await _save(list.copyWith(words: [...list.words, ...added]));
+  }
+
+  Future<void> _flipLanguage(WordListWord w) async {
+    final list = _list;
+    if (list == null) return;
+    final s = context.read<AppState>().settings;
+    final known = s.knownLanguage;
+    final target = s.targetLanguage;
+    final next = w.language == target ? known : target;
+    await _save(
+      list.copyWith(
+        words: [
+          for (final e in list.words)
+            if (e.text == w.text) e.copyWith(language: next) else e,
+        ],
+      ),
+    );
+  }
+
+  Future<void> _removeWord(WordListWord w) async {
+    final list = _list;
+    if (list == null) return;
+    // Its sentences go with it: they drill a word the list no longer has, and
+    // leaving them would keep them in the subject with no way to see why.
+    await _save(
+      list.copyWith(
+        words: [
+          for (final e in list.words)
+            if (e.text != w.text) e,
+        ],
+        sentences: [
+          for (final s in list.sentences)
+            if (s.word != w.text) s,
+        ],
+      ),
+    );
+  }
+
+  // ── Generation ────────────────────────────────────────────────────────────
+
+  /// How many sentences each word still wants.
+  ///
+  /// [more] is the difference between the two buttons: *Generate* fills the
+  /// gap, so adding five words to a finished list pays for those five only,
+  /// while *Generate more* asks for another full round of every word — its
+  /// existing forms going out as the avoid-list, which is what stops a second
+  /// round being the first one again.
+  Map<String, int> _needs({required bool more}) {
+    final list = _list;
+    if (list == null) return const {};
+    final out = <String, int>{};
+    for (final w in list.words) {
+      final need = more ? list.perWord : list.perWord - list.countFor(w.text);
+      if (need > 0) out[w.text] = need;
+    }
+    return out;
+  }
+
+  Future<void> _generate({required bool more}) async {
+    final list = _list;
+    if (list == null || _busy) return;
+    final state = context.read<AppState>();
+    final s = state.settings;
+    if (!state.hasAiKey) {
+      lpSnack(context, 'Add a Gemini API key in Settings first.', 4000);
+      return;
+    }
+    final needs = _needs(more: more);
+    if (needs.isEmpty) return;
+    final total = needs.values.fold<int>(0, (a, b) => a + b);
+
+    setState(() {
+      _busy = true;
+      _progress = 'Generating 0/$total';
+    });
+
+    var done = 0;
+    var current = list;
+    Object? failure;
+
+    // Grouped by how many sentences each word needs, because the request takes
+    // one count for every word in it; each group is then cut into requests of
+    // at most [_kSentencesPerRequest] sentences' worth.
+    final byNeed = <int, List<WordListWord>>{};
+    for (final w in current.words) {
+      final n = needs[w.text];
+      if (n != null) byNeed.putIfAbsent(n, () => []).add(w);
+    }
+
+    outer:
+    for (final entry in byNeed.entries) {
+      final perWord = entry.key;
+      final chunkSize = max(1, _kSentencesPerRequest ~/ perWord);
+      for (var i = 0; i < entry.value.length; i += chunkSize) {
+        final chunk = entry.value.sublist(i, min(i + chunkSize, entry.value.length));
+        try {
+          final produced = await AiService.generateSentencesForWords(
+            apiKey: s.aiApiKey,
+            words: [for (final w in chunk) (word: w.text, language: w.language, avoid: current.formsFor(w.text))],
+            perWord: perWord,
+            knownLanguage: current.knownLanguage,
+            targetLanguage: s.targetLanguage,
+          );
+          if (!mounted) return;
+          current = _merge(current, produced, perWord: perWord);
+          await _service.saveWordList(_targetLang, current);
+          if (!mounted) return;
+          done += produced.length;
+          setState(() {
+            _list = current;
+            _changed = true;
+            _progress = 'Generating ${min(done, total)}/$total';
+          });
+        } catch (e) {
+          // Whatever earlier chunks produced is already saved — a partial list
+          // is worth keeping, and the words it missed are exactly the ones the
+          // next Generate will ask for.
+          failure = e;
+          break outer;
+        }
+      }
+    }
+
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      _progress = null;
+    });
+    if (failure != null) {
+      lpSnack(context, '$failure', 6000);
+    } else {
+      lpSnack(context, 'Added $done sentences', 3000);
+    }
+  }
+
+  /// Folds a generation's results into [list]: new sentences appended (never a
+  /// duplicate source line, which is the bank's own identity for a sentence and
+  /// the translation cache's key), and each word's normalized pair recorded.
+  WordList _merge(
+    WordList list,
+    List<({String word, String wordTarget, String wordKnown, String l2, String l1, String form})> produced, {
+    required int perWord,
+  }) {
+    final seen = {for (final s in list.sentences) s.src};
+    final addedPerWord = <String, int>{};
+    final sentences = [...list.sentences];
+    final normalized = <String, ({String target, String known})>{};
+    for (final p in produced) {
+      if (p.wordTarget.isNotEmpty) normalized[p.word] = (target: p.wordTarget, known: p.wordKnown);
+      // A model that answers with more than it was asked for must not quietly
+      // inflate the list past the count the learner set.
+      final n = addedPerWord[p.word] ?? 0;
+      if (n >= perWord) continue;
+      if (!seen.add(p.l1)) continue;
+      addedPerWord[p.word] = n + 1;
+      sentences.add(WordListSentence(word: p.word, src: p.l1, tgt: p.l2, form: p.form));
+    }
+    return list.copyWith(
+      sentences: sentences,
+      words: [
+        for (final w in list.words)
+          if (normalized[w.text] != null)
+            w.copyWith(normalizedTarget: normalized[w.text]!.target, normalizedKnown: normalized[w.text]!.known)
+          else
+            w,
+      ],
+    );
+  }
+
+  // ── UI ────────────────────────────────────────────────────────────────────
+
+  @override
+  Widget build(BuildContext context) {
+    final state = context.watch<AppState>();
+    final s = state.settings;
+    final list = _list;
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) Navigator.of(context).pop(_changed);
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          title: Text(list?.name ?? 'Word list'),
+          actions: [
+            if (list != null)
+              IconButton(
+                tooltip: 'Rename',
+                icon: const Icon(Icons.drive_file_rename_outline),
+                onPressed: _busy
+                    ? null
+                    : () async {
+                        final name = await widget.onRename(list.id, list.name);
+                        if (name != null) await _save(list.copyWith(name: name));
+                      },
+              ),
+          ],
+        ),
+        body: _loading
+            ? const Center(child: CircularProgressIndicator())
+            : list == null
+            ? const Center(child: Text('This list no longer exists.'))
+            : Column(
+                children: [
+                  Expanded(child: _body(context, state, s, list)),
+                  const AiActivityBanner(),
+                ],
+              ),
+      ),
+    );
+  }
+
+  /// One `Word in <language>` box with its own ＋.
+  Widget _wordBox(BuildContext context, {required String language, required TextEditingController controller}) {
+    return TextField(
+      controller: controller,
+      enabled: !_busy,
+      minLines: 1,
+      maxLines: 4,
+      textInputAction: TextInputAction.done,
+      decoration: InputDecoration(
+        border: const OutlineInputBorder(),
+        labelText: 'Word in $language',
+        helperText: 'One per line — a pasted list is added in one go',
+        suffixIcon: IconButton(
+          icon: const Icon(Icons.add),
+          onPressed: _busy ? null : () => _addTypedWords(language, controller),
+        ),
+      ),
+      onSubmitted: (_) => _addTypedWords(language, controller),
+    );
+  }
+
+  Widget _body(BuildContext context, AppState state, AppSettings s, WordList list) {
+    final scheme = Theme.of(context).colorScheme;
+    final needs = _needs(more: false);
+    final missing = needs.values.fold<int>(0, (a, b) => a + b);
+    final missingWords = needs.length;
+    final roundTotal = list.words.length * list.perWord;
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 24),
+      children: [
+        // The ×N control, named as the learner says it: so many sentences per
+        // word, each in a different form.
+        Row(
+          children: [
+            Expanded(child: Text('Sentences per word', style: Theme.of(context).textTheme.titleMedium)),
+            IconButton(
+              icon: const Icon(Icons.remove_circle_outline),
+              onPressed: _busy || list.perWord <= 1 ? null : () => _save(list.copyWith(perWord: list.perWord - 1)),
+            ),
+            Text('×${list.perWord}', style: Theme.of(context).textTheme.titleMedium),
+            IconButton(
+              icon: const Icon(Icons.add_circle_outline),
+              onPressed: _busy || list.perWord >= 6 ? null : () => _save(list.copyWith(perWord: list.perWord + 1)),
+            ),
+          ],
+        ),
+        Text(
+          'Each word gets ${list.perWord} sentences, every one in a different grammatical form — tense, person, '
+          'number, case. ${list.words.length} words × ${list.perWord} = $roundTotal sentences a round.',
+          style: Theme.of(context).textTheme.bodySmall,
+        ),
+        const Divider(height: 24),
+
+        // One box per language: which box you type into *is* the language, so
+        // there is no extra control to set and nothing to get wrong. Fill
+        // either one — words from both end up in the same list, each
+        // remembering the language it was typed in.
+        Text('Add words', style: Theme.of(context).textTheme.titleMedium),
+        const SizedBox(height: 8),
+        _wordBox(context, language: s.knownLanguage, controller: _knownCtrl),
+        const SizedBox(height: 8),
+        _wordBox(context, language: s.targetLanguage, controller: _targetCtrl),
+        const SizedBox(height: 16),
+
+        if (list.words.isNotEmpty) ...[
+          Row(
+            children: [
+              Expanded(child: Text('Words (${list.words.length})', style: Theme.of(context).textTheme.titleMedium)),
+              Text('tap a word to switch its language', style: Theme.of(context).textTheme.bodySmall),
+            ],
+          ),
+          for (final w in list.words)
+            ListTile(
+              dense: true,
+              onTap: _busy ? null : () => _flipLanguage(w),
+              title: Text(w.text),
+              subtitle: Text(
+                '${w.language}'
+                '${w.normalizedTarget.isEmpty ? '' : ' · ${w.normalizedTarget} — ${w.normalizedKnown}'}'
+                ' · ${list.countFor(w.text)} sentences',
+              ),
+              trailing: IconButton(icon: const Icon(Icons.close), onPressed: _busy ? null : () => _removeWord(w)),
+            ),
+          const SizedBox(height: 16),
+        ],
+
+        if (_progress != null) ...[
+          Row(
+            children: [
+              tinySpinner(scale: 0.5),
+              const SizedBox(width: 12),
+              Text(_progress!, style: Theme.of(context).textTheme.bodyMedium),
+            ],
+          ),
+          const SizedBox(height: 12),
+        ],
+
+        // Two buttons, because the two questions are different: fill the gap, or
+        // add another round on top of what is already there. Both carry their
+        // sentence count — this is the one place the cost of pressing is
+        // knowable in advance — and the line above says which is which, since
+        // "generate" alone does not reveal that the first one leaves finished
+        // words alone. That is the question a learner asks the moment they add
+        // a word to a list they already generated.
+        Text(
+          missingWords == 0
+              ? 'Every word has its ${list.perWord}. "Generate more" adds another round to all of them, in forms '
+                    'they do not have yet.'
+              : 'Generate only fills the gap — the ${list.words.length - missingWords} words that already have their '
+                    '${list.perWord} are left untouched, and nothing is paid for them.',
+          style: Theme.of(context).textTheme.bodySmall,
+        ),
+        const SizedBox(height: 8),
+        FilledButton.icon(
+          onPressed: _busy || missing == 0 || !state.hasAiKey ? null : () => _generate(more: false),
+          icon: const Icon(Icons.auto_awesome),
+          label: Text(
+            missing == 0
+                ? 'Nothing missing'
+                : 'Generate $missing sentences for $missingWords ${missingWords == 1 ? 'word' : 'words'}',
+          ),
+        ),
+        const SizedBox(height: 8),
+        OutlinedButton.icon(
+          onPressed: _busy || list.words.isEmpty || !state.hasAiKey ? null : () => _generate(more: true),
+          icon: const Icon(Icons.add),
+          label: Text('Generate more: $roundTotal in new forms (all ${list.words.length} words)'),
+        ),
+        if (!state.hasAiKey)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Text(
+              'Generating needs a Gemini API key — Settings → AI engine.',
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(color: scheme.error),
+            ),
+          ),
+        if (list.sentences.isNotEmpty) ...[
+          const Divider(height: 24),
+          Text('Generated sentences (${list.sentences.length})', style: Theme.of(context).textTheme.titleMedium),
+          const SizedBox(height: 4),
+          Text(
+            'Played as the "${list.name}" subject, under "$kWordListsGroup" in the Sentences and Listen pickers. '
+            'Un-check single sentences there, as in any other subject.',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+          const SizedBox(height: 8),
+          for (final sent in list.sentences)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(sent.tgt),
+                  Text(
+                    sent.src,
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+                  ),
+                  if (sent.form.isNotEmpty)
+                    Text(sent.form, style: Theme.of(context).textTheme.labelSmall?.copyWith(color: scheme.primary)),
+                ],
+              ),
+            ),
+        ],
+      ],
+    );
+  }
+}

@@ -7,6 +7,7 @@ import 'package:timezone/timezone.dart' as tz;
 import 'package:yaml/yaml.dart';
 
 import '../models/sentence_bank.dart';
+import '../models/word_list.dart';
 import 'ai_service.dart';
 
 /// Builds the daily-quota message with the reset time (midnight US-Pacific, the
@@ -140,7 +141,15 @@ class SentenceBankService {
   /// For every scalar setting (language, timings, …): the cloud value wins when
   /// present, otherwise the local value is kept. (The Settings screen still
   /// overrides everything at the tab level via its override fields.)
-  Future<SentenceBank> loadBank({String url = ''}) async {
+  /// Loads the bank: the bundled asset, optionally merged with the cloud file,
+  /// then every device file, then the word lists generated for [targetLang].
+  ///
+  /// [targetLang] is what makes the word lists appear, and it is a parameter
+  /// rather than a read of `AppSettings` because the store is keyed per target
+  /// language. Left empty, no word list is merged — which is the honest answer
+  /// when the caller cannot say which language's lists it wants, not a default
+  /// worth guessing at.
+  Future<SentenceBank> loadBank({String url = '', String targetLang = ''}) async {
     final localYaml = await rootBundle.loadString(_kAssetPath);
     final localParsed = loadYaml(localYaml);
     final localMap = (localParsed is Map) ? _toPlainMap(localParsed) : <String, dynamic>{};
@@ -179,6 +188,12 @@ class SentenceBankService {
     for (final d in await loadDeviceFiles()) {
       baseMap = _mergeBankMaps(baseMap, d.map);
     }
+
+    // Then the word lists, which are merged here rather than injected by a tab
+    // (the way "Active words" is) for one reason: Listen calls this method too,
+    // so a subject added in the tab alone would be invisible to the mode half
+    // the material is generated for.
+    baseMap = await _mergeWordLists(baseMap, targetLang);
 
     return SentenceBank.fromYaml(baseMap);
   }
@@ -438,20 +453,29 @@ class SentenceBankService {
   /// Seeds the translation cache with known source→target [pairs] that don't
   /// need the AI. Overwrites any existing entry (the seeded value is
   /// authoritative) and records a non-weak model so the upgrader skips them.
+  /// With [onlyMissing] the pairs already in the cache are left alone and the
+  /// write is skipped entirely when none is new. That is for the seeding that
+  /// runs on *every* bank load (the word lists): a cache write is a whole-map
+  /// read-modify-write under the mutex, and paying it to rewrite values that
+  /// are already there would make every reload cost more as the lists grow.
   Future<void> seedTranslations({
     required Map<String, String> pairs,
     required String sourceLang,
     required String targetLang,
+    bool onlyMissing = false,
   }) async {
     if (pairs.isEmpty || sourceLang.toLowerCase() == targetLang.toLowerCase()) return;
+    final existing = onlyMissing ? await _loadCache() : const <String, String>{};
     final additions = <String, String>{};
     final models = <String, String>{};
     pairs.forEach((src, tgt) {
       if (src.trim().isEmpty || tgt.trim().isEmpty) return;
       final key = _cacheKey(sourceLang, targetLang, src);
+      if (onlyMissing && existing[key] == tgt) return;
       additions[key] = tgt;
       models[key] = _seededModelTag;
     });
+    if (additions.isEmpty) return;
     await _mergeIntoCache(additions, models: models);
   }
 
@@ -657,6 +681,94 @@ class SentenceBankService {
 
   Future<void> clearDeviceFiles() async {
     await _prefs.remove(_kDeviceFilesKey);
+  }
+
+  // ── Word lists ────────────────────────────────────────────────────────────
+  //
+  // Words the learner collected, and the sentences generated from them on
+  // demand. Each list becomes one leaf subject named after it, and all of them
+  // are filed under the [kWordListsGroup] meta subject so they read as one
+  // group in the picker. Persisted per target language, like the Active Words
+  // store and for the same reason: the generated `tgt` text is in that
+  // language and means nothing under another.
+
+  static String _wordListsKey(String targetLang) => 'sentenceBankWordLists_$targetLang';
+
+  Future<List<WordList>> loadWordLists(String targetLang) async {
+    if (targetLang.trim().isEmpty) return const [];
+    final raw = await _prefs.getString(_wordListsKey(targetLang));
+    if (raw == null || raw.isEmpty) return const [];
+    try {
+      final list = jsonDecode(raw);
+      if (list is! List) return const [];
+      return [
+        for (final e in list)
+          if (e is Map) WordList.fromJson(e.cast<String, dynamic>()),
+      ];
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  Future<void> saveWordLists(String targetLang, List<WordList> lists) async {
+    if (targetLang.trim().isEmpty) return;
+    await _prefs.setString(_wordListsKey(targetLang), jsonEncode([for (final l in lists) l.toJson()]));
+  }
+
+  /// Adds or replaces [list] (by id) and persists the result.
+  Future<List<WordList>> saveWordList(String targetLang, WordList list) async {
+    final lists = [...await loadWordLists(targetLang)];
+    final at = lists.indexWhere((l) => l.id == list.id);
+    if (at >= 0) {
+      lists[at] = list;
+    } else {
+      lists.add(list);
+    }
+    await saveWordLists(targetLang, lists);
+    return lists;
+  }
+
+  Future<List<WordList>> removeWordList(String targetLang, String id) async {
+    final lists = [...await loadWordLists(targetLang)]..removeWhere((l) => l.id == id);
+    await saveWordLists(targetLang, lists);
+    return lists;
+  }
+
+  /// Merges every word list's generated sentences into [baseMap] as leaf
+  /// subjects under one meta group, and seeds their ready translations.
+  ///
+  /// A list with no sentences yet contributes no subject: an empty subject
+  /// would sit in the picker offering nothing to play. Seeding is what keeps
+  /// these free of AI calls — the pair was generated together, so the target
+  /// side is already known — and it runs on each load rather than once at
+  /// generation time because "Clear translations" would otherwise leave the
+  /// subject with no translations and nothing able to rebuild them.
+  Future<Map<String, dynamic>> _mergeWordLists(Map<String, dynamic> baseMap, String targetLang) async {
+    final lists = await loadWordLists(targetLang);
+    if (lists.isEmpty) return baseMap;
+
+    final subs = <String, dynamic>{};
+    final names = <String>[];
+    final seeds = <String, Map<String, String>>{};
+    for (final l in lists) {
+      if (l.sentences.isEmpty || l.name.trim().isEmpty) continue;
+      names.add(l.name);
+      subs[l.name] = {
+        'sentences': [for (final s in l.sentences) s.src],
+        'language': l.knownLanguage,
+      };
+      final byLang = seeds.putIfAbsent(l.knownLanguage, () => <String, String>{});
+      for (final s in l.sentences) byLang[s.src] = s.tgt;
+    }
+    if (names.isEmpty) return baseMap;
+
+    subs[kWordListsGroup] = {'includes': names};
+    final merged = _mergeBankMaps(baseMap, {'subjects': subs});
+
+    for (final e in seeds.entries) {
+      await seedTranslations(pairs: e.value, sourceLang: e.key, targetLang: targetLang, onlyMissing: true);
+    }
+    return merged;
   }
 
   // ── Subject importance ────────────────────────────────────────────────────

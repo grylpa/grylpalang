@@ -115,6 +115,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
       icon: const Icon(Icons.more_vert),
       onSelected: (v) {
         switch (v) {
+          case 'enabled':
+            _toggleActiveWords();
           case 'active':
             _openActiveWordsSettings();
           case 'notif':
@@ -125,11 +127,55 @@ class _DashboardScreenState extends State<DashboardScreen> {
       },
       itemBuilder: (ctx) => [
         item('active', Icons.tune, 'Active words settings'),
+        // The master switch sits in the menu rather than inside the settings
+        // sheet: it does not configure the feature, it decides whether the
+        // feature runs at all, and a row below "Active words settings" is read
+        // before that sheet is ever opened. A real Switch is drawn (ignoring
+        // pointers, so the whole row is one tap target) because that is what
+        // the control is; selecting the row toggles it and closes the menu, as
+        // every other row here closes it.
+        PopupMenuItem<String>(
+          value: 'enabled',
+          child: Row(
+            children: [
+              Icon(
+                context.read<AppState>().settings.activeWordsEnabled
+                    ? Icons.play_circle_outline
+                    : Icons.pause_circle_outline,
+                size: 20,
+              ),
+              const SizedBox(width: 12),
+              const Expanded(child: Text('Active words')),
+              IgnorePointer(
+                child: Switch(value: context.read<AppState>().settings.activeWordsEnabled, onChanged: (_) {}),
+              ),
+            ],
+          ),
+        ),
         item('notif', Icons.notifications_outlined, 'Notification settings'),
         // Lives here rather than in the nav bar: it only ever lists
         // notifications for these words.
         item('history', Icons.history, 'Notification history'),
       ],
+    );
+  }
+
+  /// Flips the master switch. Saved through `updateSettings`, so the reschedule
+  /// runs on the tap: off cancels every pending notification, on puts the
+  /// window back. The snack is the only feedback the menu row can give once it
+  /// has closed, and it names both halves, since stopping generation is the
+  /// half that would otherwise go unnoticed.
+  Future<void> _toggleActiveWords() async {
+    final state = context.read<AppState>();
+    final next = !state.settings.activeWordsEnabled;
+    await state.updateSettings(state.settings.copyWith(activeWordsEnabled: next));
+    if (!mounted) return;
+    lpSnack(
+      context,
+      next
+          ? 'Active words on — notifications resume and words can be added again.'
+          : 'Active words off — no new sentences and no notifications. Your words and history are kept.',
+      4000,
     );
   }
 
@@ -215,6 +261,13 @@ class _DashboardScreenState extends State<DashboardScreen> {
                               decoration: tfDecor(ctx),
                               controller: intervalCtrl,
                               keyboardType: TextInputType.number,
+                              // Greyed in place while Active words is off — the
+                              // interval governs nothing then, and a control that
+                              // vanished and came back would make the sheet jump.
+                              // Every other control here is greyed for the same
+                              // reason: with the feature off, nothing they shape
+                              // happens until it is switched back on.
+                              enabled: s.activeWordsEnabled,
                             ),
                           ),
                           const SizedBox(width: 20),
@@ -223,10 +276,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
                               focusColor: Theme.of(ctx).colorScheme.surfaceContainerHighest,
                               dropdownColor: Theme.of(ctx).colorScheme.surfaceContainerHighest,
                               value: intervalUnit,
-                              onChanged: (val) {
-                                if (val == null) return;
-                                setSheet(() => intervalUnit = val);
-                              },
+                              onChanged: !s.activeWordsEnabled
+                                  ? null
+                                  : (val) {
+                                      if (val == null) return;
+                                      setSheet(() => intervalUnit = val);
+                                    },
                               items: const [
                                 DropdownMenuItem(value: 'minutes', child: Text('minutes')),
                                 DropdownMenuItem(value: 'hours', child: Text('hours')),
@@ -240,7 +295,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
                         contentPadding: EdgeInsets.zero,
                         title: const Text('Translation in notifications', maxLines: 1),
                         value: s.showTranslation,
-                        onChanged: (v) => state.updateSettings(s.copyWith(showTranslation: v)),
+                        onChanged: !s.activeWordsEnabled
+                            ? null
+                            : (v) => state.updateSettings(s.copyWith(showTranslation: v)),
                       ),
                       const Divider(height: 24),
                       Row(
@@ -438,6 +495,44 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
   }
 
+  /// Shown on the tab itself whenever the feature is switched off.
+  ///
+  /// A tab that looks exactly as it always did while quietly doing nothing is
+  /// the one failure mode a master switch introduces, so the state has to be
+  /// visible from the tab and not only from the menu that set it. It is a
+  /// tappable strip rather than a diagonal watermark across the list: the
+  /// watermark says the same thing less legibly over the sentences it crosses,
+  /// and — being decoration — cannot be the thing you press to undo it.
+  Widget _activeWordsOffBanner(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: Material(
+        color: scheme.errorContainer,
+        borderRadius: BorderRadius.circular(10),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(10),
+          onTap: _toggleActiveWords,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            child: Row(
+              children: [
+                Icon(Icons.notifications_off_outlined, size: 20, color: scheme.onErrorContainer),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    'Active words is off — no new sentences, no notifications. Tap to turn it back on.',
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(color: scheme.onErrorContainer),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final state = context.watch<AppState>();
@@ -446,10 +541,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
     final words = [...state.words]..sort((a, b) => b.createdAt.compareTo(a.createdAt));
 
     int maxWords = 4;
-    // Two separate reasons the panel can be off, and the tap message has to say
-    // which one applies.
     bool roomForMore = words.length < maxWords;
-    bool canAddMoreWords = roomForMore && state.hasAiKey;
+    // Three separate reasons the panel can be off, and the tap message has to
+    // say which one applies. The master switch is the third: with the feature
+    // off, generating sentences nothing will ever show is exactly what it is
+    // there to stop.
+    bool canAddMoreWords = roomForMore && state.hasAiKey && s.activeWordsEnabled;
 
     return SafeArea(
       child: Padding(
@@ -466,6 +563,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     Center(
                       child: Text('Active words (${active.length})', style: Theme.of(context).textTheme.titleMedium),
                     ),
+                    if (!s.activeWordsEnabled) _activeWordsOffBanner(context),
                   ],
                 ),
                 Positioned(top: 0, right: 0, child: _buildMenuButton()),
@@ -497,7 +595,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
                               backgroundColor: Theme.of(context).colorScheme.primaryContainer,
                               foregroundColor: Theme.of(context).colorScheme.onPrimaryContainer,
                             ),
-                            onPressed: isLoading ? null : () => _onAddSentencesForWord(context, w),
+                            // Topping a word up is generation too, so it goes
+                            // with the switch rather than only with delivery.
+                            onPressed: isLoading || !s.activeWordsEnabled
+                                ? null
+                                : () => _onAddSentencesForWord(context, w),
                             icon: isLoading
                                 ? const SizedBox(
                                     width: 18,
@@ -546,7 +648,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       child: GestureDetector(
                         onTap: () => lpSnack(
                           context,
-                          roomForMore
+                          !s.activeWordsEnabled
+                              ? "Active words is off\nturn it on in the ⋮ menu"
+                              : roomForMore
                               ? "Set a Gemini API key in Settings\nto add words"
                               : "Cannot add more\nthan $maxWords words",
                           3000,

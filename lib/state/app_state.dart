@@ -477,6 +477,12 @@ class AppState extends ChangeNotifier {
     }
 
     final s = _settings;
+    // The master switch covers generation, not only delivery — so this is
+    // refused rather than quietly generating sentences nothing will ever show.
+    // The UI disables the panel too; this is the guard that makes it true.
+    if (!s.activeWordsEnabled) {
+      throw Exception('Active words is switched off — turn it on in the Active words settings to add words.');
+    }
     if (s.aiApiKey.trim().isEmpty) {
       throw Exception('AI API key is empty (set it in Settings).');
     }
@@ -542,6 +548,9 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> addMoreForWord(WordEntry w, {int extra = 10}) async {
+    if (!_settings.activeWordsEnabled) {
+      throw Exception('Active words is switched off — turn it on in the Active words settings to generate more.');
+    }
     final idx = _words.indexWhere((x) => x.id == w.id);
     if (idx == -1) return;
 
@@ -607,6 +616,23 @@ class AppState extends ChangeNotifier {
     if (kIsWeb) return;
     // Cancel all currently scheduled notifications; we'll schedule a fresh window.
     await NotificationService.instance.cancelAll();
+
+    // Switched off (Active words settings → Active words): everything is
+    // cancelled above and nothing is put back. Only the *unfired* snapshots are
+    // dropped — the fired ones are what [_currentStep] is derived from, so
+    // clearing them would reset the global step to 0, hand every word its whole
+    // sentence list back as "remaining", and restart each word's sequence when
+    // the switch came back on. Keeping them freezes progress instead, which is
+    // the honest reading: nothing is being shown, so no exposure is spent.
+    if (!_settings.activeWordsEnabled) {
+      final now = DateTime.now();
+      final fired = _snapshots.where((snap) => !snap.firedAt.isAfter(now)).toList();
+      if (fired.length != _snapshots.length) {
+        _snapshots = fired;
+        await _storage.saveSnapshots(_snapshots);
+      }
+      return;
+    }
 
     final active = _words.where((w) => w.active && w.totalSteps > 0).toList();
     if (active.isEmpty) {
@@ -967,6 +993,9 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> clearAllPendingSentencesAndRegenerate() async {
+    if (!_settings.activeWordsEnabled) {
+      throw Exception('Active words is switched off — turn it on in the Active words settings to regenerate.');
+    }
     // 1) Cancel currently scheduled OS notifications
     await NotificationService.instance.cancelAll();
 

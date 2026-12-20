@@ -2374,6 +2374,165 @@ $items
     return out;
   }
 
+  /// Sentences for a **word list**: [perWord] per word, each in a different
+  /// grammatical form.
+  ///
+  /// The counterpart of [generateSentences] for the audio modes rather than for
+  /// notifications, and the differences are all consequences of that. It takes
+  /// **many words in one request** (a word's prompt context is tiny, so one
+  /// word per call would pay for the instructions over and over), each tagged
+  /// with the language the learner typed it in, since a list is collected from
+  /// both sides and the model is being asked to normalize it anyway. It returns
+  /// no cloze markers, no `L1Conj` and no part-of-speech label: none of them is
+  /// read by a bank subject, whose sentences are plain source text.
+  ///
+  /// `form` is the field that earns its place. It names the form each sentence
+  /// used, which is what the caller feeds back as the item's `avoid` on a later
+  /// round — without it "generate three more" returns the three forms the model
+  /// reaches for first, which are the three it already gave.
+  ///
+  /// Items are realigned by the model's own `n`, never by position, for the
+  /// same reason [translateTexts] does it: one dropped item would otherwise
+  /// shift every sentence after it onto the wrong word, which reads as
+  /// plausible output and would be cached under it.
+  static Future<List<({String word, String wordTarget, String wordKnown, String l2, String l1, String form})>>
+  generateSentencesForWords({
+    required String apiKey,
+    required List<({String word, String language, List<String> avoid})> words,
+    required int perWord,
+    required String knownLanguage,
+    required String targetLanguage,
+  }) async {
+    if (apiKey.trim().isEmpty) throw Exception('AI API key is empty (set it in Settings).');
+    if (words.isEmpty || perWord <= 0) return const [];
+
+    final items = jsonEncode([
+      for (var i = 0; i < words.length; i++)
+        {
+          'n': i + 1,
+          'word': words[i].word,
+          'language': words[i].language,
+          if (words[i].avoid.isNotEmpty) 'avoid': words[i].avoid,
+        },
+    ]);
+
+    final prompt =
+        '''
+You are an expert language generator.
+
+L1 (the language the learner already knows): $knownLanguage
+L2 (the language being learned): $targetLanguage
+
+For each item below, write exactly $perWord short sentences in L2 that use that
+item's word.
+
+Rules:
+- Each item names the word and the language it was typed in. Normalize it
+  first: if it is in L1, use its ordinary L2 equivalent; if it is in L2, fix its
+  script, accents and spelling and use its dictionary form. Report both in
+  "word_l2" and "word_l1".
+- The $perWord sentences for one word must each use a DIFFERENT grammatical form
+  of that word — tense, person, number, case, mood, definiteness, degree,
+  whichever distinctions the word actually has in L2. Changing the rest of the
+  sentence while the word itself stays in one form does NOT count.
+- "form" names the form used, in plain English: "1st person singular past",
+  "plural accusative", "comparative". One short phrase, never a sentence.
+- If an item carries "avoid", none of its sentences may use a form already
+  listed there. Reach for a form the word has but the list does not.
+- Sentences must be short, simple and natural — everyday wording around the
+  word, nothing literary. The word being drilled is the only difficult thing a
+  sentence is allowed to contain.
+- "l1" is a faithful translation of that whole sentence into $knownLanguage,
+  not a paraphrase and not a gloss of the word alone.
+- Keep each item's "n". Do not merge, drop or reorder items, and give every
+  item its $perWord sentences.
+- No commentary, no notes, no markdown.
+
+Items (JSON):
+$items
+''';
+
+    final body = {
+      'contents': [
+        {
+          'parts': [
+            {'text': prompt},
+          ],
+        },
+      ],
+      'generationConfig': {
+        'responseMimeType': 'application/json',
+        'responseSchema': {
+          'type': 'array',
+          'items': {
+            'type': 'object',
+            'properties': {
+              'n': {'type': 'integer'},
+              'word_l2': {'type': 'string'},
+              'word_l1': {'type': 'string'},
+              'sentences': {
+                'type': 'array',
+                'items': {
+                  'type': 'object',
+                  'properties': {
+                    'l2': {'type': 'string'},
+                    'l1': {'type': 'string'},
+                    'form': {'type': 'string', 'description': 'the grammatical form of the word used here'},
+                  },
+                  'required': ['l2', 'l1', 'form'],
+                },
+              },
+            },
+            'required': ['n', 'word_l2', 'word_l1', 'sentences'],
+          },
+        },
+        // Stripped on 3.x by [_adaptBody]; on an engine that still takes it, a
+        // little invention is wanted here — the forms are the point, and a cold
+        // sampler returns the same three for every word.
+        'temperature': 0.9,
+      },
+    };
+
+    // Nobody watches this one: the screen reports its own progress per chunk,
+    // and a learner who pressed Generate on forty words has gone to do
+    // something else. Giving up at 150s would only move the retry to them.
+    final resp = await queryModel(apiKey, body, totalWait: _kBulkTotalWait);
+    final text = requireReplyText(resp, 'generateSentencesForWords');
+    late Object? decoded;
+    try {
+      decoded = jsonDecode(text);
+    } catch (e) {
+      badReply(resp, 'generateSentencesForWords', e);
+    }
+    if (decoded is! List) badReply(resp, 'generateSentencesForWords', 'reply was not a JSON array');
+
+    final out = <({String word, String wordTarget, String wordKnown, String l2, String l1, String form})>[];
+    for (final item in decoded) {
+      if (item is! Map) continue;
+      final raw = item['n'];
+      final idx = (raw is int ? raw : int.tryParse('$raw') ?? 0) - 1;
+      if (idx < 0 || idx >= words.length) continue;
+      final wordTarget = (item['word_l2'] as String? ?? '').trim();
+      final wordKnown = (item['word_l1'] as String? ?? '').trim();
+      for (final sent in (item['sentences'] as List? ?? const [])) {
+        if (sent is! Map) continue;
+        final l2 = (sent['l2'] as String? ?? '').trim();
+        final l1 = (sent['l1'] as String? ?? '').trim();
+        if (l2.isEmpty || l1.isEmpty) continue;
+        out.add((
+          word: words[idx].word,
+          wordTarget: wordTarget,
+          wordKnown: wordKnown,
+          l2: l2,
+          l1: l1,
+          form: (sent['form'] as String? ?? '').trim(),
+        ));
+      }
+    }
+    if (out.isEmpty) badReply(resp, 'generateSentencesForWords', 'reply carried no usable sentences');
+    return out;
+  }
+
   static Future<bool> testApiKey(String apiKey) async {
     final key = apiKey.trim();
     if (key.isEmpty) return false;

@@ -70,6 +70,20 @@ class AppSettings {
   // KatalavenoAudioHandler), and that is a wakelock the battery screen
   // notices. 0 = never stop on its own.
   int audioIdleStopMinutes;
+  // Master switch for the whole Active-words feature, not merely its
+  // notifications. Off, two things stop: nothing is scheduled (every pending
+  // notification is cancelled and none is put back), and **no sentences are
+  // generated** — adding a word and topping a word up are both refused, so the
+  // feature makes no AI call at all. That second half is the point: a switch
+  // that only silenced delivery would leave the generating half running, which
+  // is the expensive part.
+  //
+  // Nothing is destroyed: the words, their sentences, the history and the
+  // Predict queue stay exactly as they are, the global step counter stops
+  // advancing (nothing is being shown, so no exposure is being spent), and
+  // turning it back on carries on from where it stopped. Default true, so an
+  // upgrade never goes quiet by itself.
+  bool activeWordsEnabled;
   int simpleCount;
   int conjugatedCount;
   List<String> connectorWords;
@@ -264,6 +278,7 @@ class AppSettings {
     required this.showTranslation,
     required this.useDarkMode,
     this.audioIdleStopMinutes = 10,
+    this.activeWordsEnabled = true,
     required this.simpleCount,
     required this.conjugatedCount,
     required this.connectorWords,
@@ -342,6 +357,7 @@ class AppSettings {
     bool? showTranslation,
     bool? useDarkMode,
     int? audioIdleStopMinutes,
+    bool? activeWordsEnabled,
     int? simpleCount,
     int? conjugatedCount,
     List<String>? connectorWords,
@@ -419,6 +435,7 @@ class AppSettings {
       showTranslation: showTranslation ?? this.showTranslation,
       useDarkMode: useDarkMode ?? this.useDarkMode,
       audioIdleStopMinutes: audioIdleStopMinutes ?? this.audioIdleStopMinutes,
+      activeWordsEnabled: activeWordsEnabled ?? this.activeWordsEnabled,
       simpleCount: simpleCount ?? this.simpleCount,
       conjugatedCount: conjugatedCount ?? this.conjugatedCount,
       connectorWords: connectorWords ?? this.connectorWords,
@@ -506,6 +523,7 @@ class AppSettings {
     'showTranslation': showTranslation,
     'useDarkMode': useDarkMode,
     'audioIdleStopMinutes': audioIdleStopMinutes,
+    'activeWordsEnabled': activeWordsEnabled,
     'simpleCount': simpleCount,
     'conjugatedCount': conjugatedCount,
     'connectorWords': connectorWords,
@@ -622,6 +640,7 @@ class AppSettings {
       showTranslation: json['showTranslation'] as bool? ?? false,
       useDarkMode: json['useDarkMode'] as bool? ?? true,
       audioIdleStopMinutes: json['audioIdleStopMinutes'] as int? ?? 10,
+      activeWordsEnabled: json['activeWordsEnabled'] as bool? ?? true,
       simpleCount: json['simpleCount'] as int? ?? 3,
       conjugatedCount: json['conjugatedCount'] as int? ?? 20,
       connectorWords: (json['connectorWords'] as List?)?.cast<String>() ?? <String>[],
@@ -754,6 +773,7 @@ class AppSettings {
       interval: const Duration(hours: 3),
       showTranslation: false,
       useDarkMode: true,
+      activeWordsEnabled: true,
       simpleCount: 3,
       conjugatedCount: 20,
       connectorWords: [],
