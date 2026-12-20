@@ -342,6 +342,10 @@ class _WordListEditorScreenState extends State<WordListEditorScreen> {
     await _save(list.copyWith(words: [...list.words, ...added]));
   }
 
+  /// The language a word would move to: whichever of the pair it is not in.
+  String _otherLanguage(AppSettings s, String language) =>
+      language == s.targetLanguage ? s.knownLanguage : s.targetLanguage;
+
   Future<void> _flipLanguage(WordListWord w) async {
     final list = _list;
     if (list == null) return;
@@ -565,7 +569,9 @@ class _WordListEditorScreenState extends State<WordListEditorScreen> {
       textInputAction: TextInputAction.done,
       decoration: InputDecoration(
         border: const OutlineInputBorder(),
-        labelText: 'Word in $language',
+        // Plural, since a field takes several separated by commas — the label is
+        // where that is said, now that there is no helper line under the box.
+        labelText: 'Words in $language',
         suffixIcon: IconButton(
           icon: const Icon(Icons.add),
           onPressed: _busy ? null : () => _addTypedWords(language, controller),
@@ -621,23 +627,34 @@ class _WordListEditorScreenState extends State<WordListEditorScreen> {
         const SizedBox(height: 16),
 
         if (list.words.isNotEmpty) ...[
-          Row(
-            children: [
-              Expanded(child: Text('Words (${list.words.length})', style: Theme.of(context).textTheme.titleMedium)),
-              Text('tap a word to switch its language', style: Theme.of(context).textTheme.bodySmall),
-            ],
-          ),
+          Text('Words (${list.words.length})', style: Theme.of(context).textTheme.titleMedium),
+          // Each row names the language the word was typed in and offers to move
+          // it to the other one. That used to be "tap a word to switch its
+          // language" over rows that did it invisibly — a gesture nothing
+          // advertised, for a fix-up ("I typed this in the wrong box") the two
+          // boxes make rare. A button that says where the word would go needs no
+          // explaining, and it is worth keeping over delete-and-retype because a
+          // word's generated sentences go with it when it is deleted.
           for (final w in list.words)
             ListTile(
               dense: true,
-              onTap: _busy ? null : () => _flipLanguage(w),
               title: Text(w.text),
               subtitle: Text(
                 '${w.language}'
                 '${w.normalizedTarget.isEmpty ? '' : ' · ${w.normalizedTarget} — ${w.normalizedKnown}'}'
                 ' · ${list.countFor(w.text)} sentences',
               ),
-              trailing: IconButton(icon: const Icon(Icons.close), onPressed: _busy ? null : () => _removeWord(w)),
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  IconButton(
+                    tooltip: 'Move to ${_otherLanguage(s, w.language)}',
+                    icon: const Icon(Icons.swap_horiz),
+                    onPressed: _busy ? null : () => _flipLanguage(w),
+                  ),
+                  IconButton(icon: const Icon(Icons.close), onPressed: _busy ? null : () => _removeWord(w)),
+                ],
+              ),
             ),
           const SizedBox(height: 16),
         ],
