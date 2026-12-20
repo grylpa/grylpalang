@@ -177,51 +177,67 @@ class _WordListsScreenState extends State<WordListsScreen> {
           icon: const Icon(Icons.add),
           label: const Text('New list'),
         ),
-        body: _loading
-            ? const Center(child: CircularProgressIndicator())
-            : Column(
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-                    child: Text(
-                      _lists.isEmpty
-                          ? 'Collect words you want to drill, then generate sentences from them. Each list becomes '
-                                'a subject you can play in Sentences and Listen — nothing is scheduled and no '
-                                'notification is involved.'
-                          : 'Each list is a subject in the Sentences and Listen pickers, grouped under '
-                                '"$kWordListsGroup". Sentences are in $targetLang.',
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                  ),
-                  Expanded(
-                    child: ListView.builder(
-                      itemCount: _lists.length,
-                      itemBuilder: (_, i) {
-                        final l = _lists[i];
-                        final missing = l.words.fold<int>(0, (a, w) => a + max(0, l.perWord - l.countFor(w.text)));
-                        return Card(
-                          margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-                          child: ListTile(
-                            leading: Icon(Icons.list_alt_outlined, color: Theme.of(context).colorScheme.primary),
-                            title: Text(l.name),
-                            subtitle: Text(
-                              '${l.words.length} words · ${l.sentences.length} sentences'
-                              '${missing > 0 ? ' · $missing to generate' : ''}',
-                            ),
-                            trailing: IconButton(
-                              tooltip: 'Delete list',
-                              icon: const Icon(Icons.delete_outline),
-                              onPressed: () => _delete(l),
-                            ),
-                            onTap: () => _openEditor(l),
-                          ),
-                        );
-                      },
-                    ),
-                  ),
-                  const AiActivityBanner(),
-                ],
-              ),
+        // The AI strip **floats** over the bottom of the content, as
+        // MainScaffold mounts it — a pushed route covers the one mounted
+        // there, so each of these screens needs its own. In a Column it is a
+        // layout participant instead: it appears mid-generation, takes its
+        // height out of the list and sits clipped against the screen edge.
+        body: Stack(
+          children: [
+            Positioned.fill(child: _listBody(context, targetLang)),
+            // SafeArea on this screen's own copy: MainScaffold's banner sits above a
+            // bottom navigation bar, while these pushed screens have none, so
+            // without it the pill is drawn into the system gesture bar.
+            const Positioned(left: 0, right: 0, bottom: 0, child: SafeArea(top: false, child: AiActivityBanner())),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _listBody(BuildContext context, String targetLang) {
+    if (_loading) return const Center(child: CircularProgressIndicator());
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+          child: Text(
+            _lists.isEmpty
+                ? 'Collect words you want to drill, then generate sentences from them. Each list becomes a subject '
+                      'you can play in Sentences and Listen — nothing is scheduled and no notification is involved.'
+                : 'Each list is a subject in the Sentences and Listen pickers, grouped under "$kWordListsGroup". '
+                      'Sentences are in $targetLang.',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+        ),
+        Expanded(
+          child: ListView.builder(
+            // Room for the floating activity strip and the FAB over the tail.
+            padding: const EdgeInsets.only(bottom: 96),
+            itemCount: _lists.length,
+            itemBuilder: (_, i) => _listCard(context, _lists[i]),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _listCard(BuildContext context, WordList l) {
+    final missing = l.words.fold<int>(0, (a, w) => a + max(0, l.perWord - l.countFor(w.text)));
+    return Card(
+      margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+      child: ListTile(
+        leading: Icon(Icons.list_alt_outlined, color: Theme.of(context).colorScheme.primary),
+        title: Text(l.name),
+        subtitle: Text(
+          '${l.words.length} words · ${l.sentences.length} sentences${missing > 0 ? ' · $missing to generate' : ''}',
+        ),
+        trailing: IconButton(
+          tooltip: 'Delete list',
+          icon: const Icon(Icons.delete_outline),
+          onPressed: () => _delete(l),
+        ),
+        onTap: () => _openEditor(l),
       ),
     );
   }
@@ -520,16 +536,19 @@ class _WordListEditorScreenState extends State<WordListEditorScreen> {
               ),
           ],
         ),
-        body: _loading
-            ? const Center(child: CircularProgressIndicator())
-            : list == null
-            ? const Center(child: Text('This list no longer exists.'))
-            : Column(
-                children: [
-                  Expanded(child: _body(context, state, s, list)),
-                  const AiActivityBanner(),
-                ],
-              ),
+        // Floating, not stacked in a Column — see WordListsScreen.build.
+        body: Stack(
+          children: [
+            Positioned.fill(
+              child: _loading
+                  ? const Center(child: CircularProgressIndicator())
+                  : list == null
+                  ? const Center(child: Text('This list no longer exists.'))
+                  : _body(context, state, s, list),
+            ),
+            const Positioned(left: 0, right: 0, bottom: 0, child: SafeArea(top: false, child: AiActivityBanner())),
+          ],
+        ),
       ),
     );
   }
@@ -562,7 +581,9 @@ class _WordListEditorScreenState extends State<WordListEditorScreen> {
     final missingWords = needs.length;
     final roundTotal = list.words.length * list.perWord;
     return ListView(
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 24),
+      // The tail clears the floating activity strip, so the Generate buttons
+      // stay readable while a generation is reporting underneath them.
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 96),
       children: [
         // The ×N control, named as the learner says it: so many sentences per
         // word, each in a different form.
