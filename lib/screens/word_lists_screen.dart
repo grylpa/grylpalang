@@ -412,7 +412,13 @@ class _WordListEditorScreenState extends State<WordListEditorScreen> {
       // `_wordTitle` falls back to the typed text anyway if it somehow does not.
       final ok = await showYesNoDialog(
         context,
-        title: 'Delete "${_wordTitle(w, context.read<AppState>().settings)}"?',
+        // On two lines and unquoted: the pair is long enough to wrap, and
+        // wrapping mid-pair put `Delete "search  ·` on one line and `ψάχνω"?`
+        // on the next, splitting the quoted phrase across the break. A forced
+        // break after the verb makes the pair its own line whatever its length,
+        // and with a line of its own it needs no quotes to be read as one
+        // thing.
+        title: 'Delete\n${_wordTitle(w, context.read<AppState>().settings)}?',
         message: 'Its $count generated ${count == 1 ? 'sentence' : 'sentences'} will also be deleted.',
       );
       if (ok != true || !mounted) return;
