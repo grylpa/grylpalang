@@ -393,7 +393,27 @@ class _WordListEditorScreenState extends State<WordListEditorScreen> {
     return out;
   }
 
-  Future<void> _generate({required bool more}) async {
+  /// What one word's ＋ asks for: its gap if it has one, else another full
+  /// round for it alone.
+  ///
+  /// The two readings collapse into one button on purpose — from the learner's
+  /// side the question is only ever "give this word more sentences", and the
+  /// avoid-list goes out either way, so a top-up and an extra round both come
+  /// back in forms the word does not already have.
+  Future<void> _generateForWord(WordListWord w) async {
+    final list = _list;
+    if (list == null) return;
+    final gap = list.perWord - list.countFor(w.text);
+    await _generate({w.text: gap > 0 ? gap : list.perWord});
+  }
+
+  /// Generates [needs]: how many sentences each named word is to be given.
+  ///
+  /// Taking the map rather than a flag is what lets the two buttons and a
+  /// single word's ＋ share one implementation — the chunking, the save-as-it-
+  /// lands and the partial-failure handling are the fiddly parts, and a second
+  /// copy of them for one word is how they drift.
+  Future<void> _generate(Map<String, int> needs) async {
     final list = _list;
     if (list == null || _busy) return;
     final state = context.read<AppState>();
@@ -402,7 +422,6 @@ class _WordListEditorScreenState extends State<WordListEditorScreen> {
       lpSnack(context, 'Add a Gemini API key in Settings first.', 4000);
       return;
     }
-    final needs = _needs(more: more);
     if (needs.isEmpty) return;
     final total = needs.values.fold<int>(0, (a, b) => a + b);
 
@@ -594,8 +613,39 @@ class _WordListEditorScreenState extends State<WordListEditorScreen> {
   String _knownFormOf(WordListWord w, AppSettings s) =>
       w.normalizedKnown.isNotEmpty ? w.normalizedKnown : (w.language == s.targetLanguage ? '' : w.text);
 
+  /// What one word's ＋ will do, in words — the count is the whole point of
+  /// the tooltip, since the button's own glyph cannot carry it.
+  String _addTooltip(WordList list, WordListWord w) {
+    final gap = list.perWord - list.countFor(w.text);
+    final n = gap > 0 ? gap : list.perWord;
+    return gap > 0
+        ? 'Generate the $n missing ${n == 1 ? 'sentence' : 'sentences'} for "${w.text}"'
+        : 'Generate $n more ${n == 1 ? 'sentence' : 'sentences'} for "${w.text}", in new forms';
+  }
+
   String _targetFormOf(WordListWord w, AppSettings s) =>
       w.normalizedTarget.isNotEmpty ? w.normalizedTarget : (w.language == s.targetLanguage ? w.text : '');
+
+  /// The words to head sentence groups with, in the Words section's own order
+  /// so the two lists read against each other.
+  ///
+  /// A sentence whose word is no longer in the list cannot normally exist —
+  /// deleting a word takes its sentences with it — but it is listed last
+  /// rather than dropped, since silently hiding sentences that are still being
+  /// played would be the worse failure.
+  List<String> _sentenceOrder(WordList list) {
+    final have = <String>{for (final sent in list.sentences) sent.word};
+    final known = <String>{for (final w in list.words) w.text};
+    // A set literal, so the orphan tail cannot repeat a word once per sentence;
+    // it keeps insertion order, which is what carries the Words section's order
+    // through.
+    return <String>{
+      for (final w in list.words)
+        if (have.contains(w.text)) w.text,
+      for (final sent in list.sentences)
+        if (!known.contains(sent.word)) sent.word,
+    }.toList();
+  }
 
   Widget _body(BuildContext context, AppState state, AppSettings s, WordList list) {
     final scheme = Theme.of(context).colorScheme;
@@ -668,10 +718,23 @@ class _WordListEditorScreenState extends State<WordListEditorScreen> {
                   ),
                 ],
               ),
-              trailing: IconButton(
-                tooltip: 'Delete word',
-                icon: const Icon(Icons.delete),
-                onPressed: _busy ? null : () => _removeWord(w),
+              // ＋ then bin, the bin staying where it has always been at the
+              // far right: a destructive glyph that moves under the finger
+              // when a row gains a neighbour is how the wrong one gets pressed.
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  IconButton(
+                    tooltip: _addTooltip(list, w),
+                    icon: const Icon(Icons.add_circle_outline),
+                    onPressed: _busy || !state.hasAiKey ? null : () => _generateForWord(w),
+                  ),
+                  IconButton(
+                    tooltip: 'Delete word',
+                    icon: const Icon(Icons.delete),
+                    onPressed: _busy ? null : () => _removeWord(w),
+                  ),
+                ],
               ),
             ),
           const SizedBox(height: 16),
@@ -705,7 +768,7 @@ class _WordListEditorScreenState extends State<WordListEditorScreen> {
         ),
         const SizedBox(height: 8),
         FilledButton.icon(
-          onPressed: _busy || missing == 0 || !state.hasAiKey ? null : () => _generate(more: false),
+          onPressed: _busy || missing == 0 || !state.hasAiKey ? null : () => _generate(_needs(more: false)),
           icon: const Icon(Icons.auto_awesome),
           label: Text(
             missing == 0
@@ -715,7 +778,7 @@ class _WordListEditorScreenState extends State<WordListEditorScreen> {
         ),
         const SizedBox(height: 8),
         OutlinedButton.icon(
-          onPressed: _busy || list.words.isEmpty || !state.hasAiKey ? null : () => _generate(more: true),
+          onPressed: _busy || list.words.isEmpty || !state.hasAiKey ? null : () => _generate(_needs(more: true)),
           icon: const Icon(Icons.add),
           label: Text('Generate more: $roundTotal in new forms (all ${list.words.length} words)'),
         ),
@@ -737,22 +800,51 @@ class _WordListEditorScreenState extends State<WordListEditorScreen> {
             style: Theme.of(context).textTheme.bodySmall,
           ),
           const SizedBox(height: 8),
-          for (final sent in list.sentences)
+          // Grouped under the word that produced them, rather than listed flat
+          // in the order they arrived. Flat, a round of fifteen is fifteen
+          // unattributed sentences: nothing says which word a sentence is
+          // drilling, which is the one thing worth checking here — whether a
+          // word was given the forms it was supposed to get. Groups follow the
+          // Words section's order so the two read against each other.
+          for (final word in _sentenceOrder(list)) ...[
             Padding(
-              padding: const EdgeInsets.symmetric(vertical: 4),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(sent.tgt),
-                  Text(
-                    sent.src,
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
-                  ),
-                  if (sent.form.isNotEmpty)
-                    Text(sent.form, style: Theme.of(context).textTheme.labelSmall?.copyWith(color: scheme.primary)),
-                ],
+              padding: const EdgeInsets.only(top: 8, bottom: 2),
+              child: Text.rich(
+                TextSpan(
+                  children: [
+                    TextSpan(
+                      text: word,
+                      style: const TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                    TextSpan(
+                      text:
+                          '  ·  ${list.countFor(word)} '
+                          '${list.countFor(word) == 1 ? 'sentence' : 'sentences'}',
+                      style: TextStyle(color: scheme.onSurfaceVariant),
+                    ),
+                  ],
+                ),
+                style: Theme.of(context).textTheme.titleSmall,
               ),
             ),
+            for (final sent in list.sentences)
+              if (sent.word == word)
+                Padding(
+                  padding: const EdgeInsets.only(left: 12, top: 4, bottom: 4),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(sent.tgt),
+                      Text(
+                        sent.src,
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+                      ),
+                      if (sent.form.isNotEmpty)
+                        Text(sent.form, style: Theme.of(context).textTheme.labelSmall?.copyWith(color: scheme.primary)),
+                    ],
+                  ),
+                ),
+          ],
         ],
       ],
     );
