@@ -260,7 +260,10 @@ class _WordListsScreenState extends State<WordListsScreen> {
                       'you can play in Sentences and Listen — nothing is scheduled and no notification is involved.'
                 : 'Each list is a subject in the Sentences and Listen pickers, grouped under "$kWordListsGroup". '
                       'Sentences are in $targetLang.',
-            style: Theme.of(context).textTheme.bodySmall,
+            // bodyMedium, not bodySmall: this is the one piece of prose on the
+            // screen and it is read before anything has been made, where there
+            // is no list to compete with it for height.
+            style: Theme.of(context).textTheme.bodyMedium,
           ),
         ),
         Expanded(
@@ -444,6 +447,111 @@ class _WordListEditorScreenState extends State<WordListEditorScreen> {
       if (need > 0) out[w.text] = need;
     }
     return out;
+  }
+
+  /// Whether a Generate press has only one possible meaning, so that no scope
+  /// dialog is needed.
+  ///
+  /// It does, in two cases: nothing is missing (the press can only mean "a
+  /// round for everyone"), or nothing is finished *and* every short word's gap
+  /// is a whole round, which is what a list that has never been generated
+  /// looks like — there the two scopes are the same request, and asking would
+  /// offer a choice between two identical options. Comparing the maps rather
+  /// than counting finished words is what gets the in-between cases right: a
+  /// word sitting at 1 of 3 has a gap of 2 while a round would give it 3, so a
+  /// list of only short words can still have two genuinely different answers.
+  bool _scopeIsSettled(Map<String, int> gap, Map<String, int> round) =>
+      gap.isEmpty || (gap.length == round.length && gap.keys.every((k) => gap[k] == round[k]));
+
+  Map<String, int> _settledNeeds(Map<String, int> gap, Map<String, int> round) => gap.isEmpty ? round : gap;
+
+  /// The single Generate button.
+  ///
+  /// One button, as each word's own ＋ is: from the learner's side the question
+  /// is only ever "give this list more sentences", and the avoid-list goes out
+  /// either way, so a top-up and an extra round both come back in forms the
+  /// words do not already have. What the ＋ can settle by itself and this
+  /// cannot is *scope* — with a list, "more" may mean the new words or all of
+  /// them, and the two cost very different numbers of sentences. Hence the
+  /// dialog, which is also the reason this is not simply "fill the gap, then
+  /// press again for a round": that is two generations, two requests and two
+  /// waits for an answer one question can settle.
+  Future<void> _generatePressed(WordList list) async {
+    final gap = _needs(more: false);
+    final round = _needs(more: true);
+    if (round.isEmpty) return;
+    if (_scopeIsSettled(gap, round)) {
+      await _generate(_settledNeeds(gap, round));
+      return;
+    }
+    final needs = await _askScope(list, gap, round);
+    if (needs == null || !mounted) return;
+    await _generate(needs);
+  }
+
+  /// Asks whether a press means the new words or the whole list.
+  ///
+  /// Both options state their sentence count, which is the whole point of
+  /// asking: the choice is not between two behaviours a learner has to reason
+  /// about but between two prices.
+  Future<Map<String, int>?> _askScope(WordList list, Map<String, int> gap, Map<String, int> round) {
+    final gapTotal = gap.values.fold<int>(0, (a, b) => a + b);
+    final roundTotal = round.values.fold<int>(0, (a, b) => a + b);
+    final newWords = gap.length;
+    return showDialog<Map<String, int>>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('How much to generate?'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            // Named for what each one *does*, not for which words it touches:
+            // where every word is still short both options cover the whole
+            // list, and the difference is topping up versus another round.
+            _scopeOption(
+              ctx,
+              title: 'Only what is missing',
+              subtitle:
+                  '$gapTotal ${gapTotal == 1 ? 'sentence' : 'sentences'} — brings $newWords '
+                  '${newWords == 1 ? 'word' : 'words'} up to ${list.perWord}',
+              needs: gap,
+            ),
+            const SizedBox(height: 4),
+            _scopeOption(
+              ctx,
+              title: 'A round for all ${list.words.length} words',
+              subtitle: '$roundTotal sentences — ${list.perWord} more each, in forms they do not have yet',
+              needs: round,
+            ),
+          ],
+        ),
+        actions: [TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('Cancel'))],
+      ),
+    );
+  }
+
+  Widget _scopeOption(
+    BuildContext ctx, {
+    required String title,
+    required String subtitle,
+    required Map<String, int> needs,
+  }) {
+    return InkWell(
+      onTap: () => Navigator.of(ctx).pop(needs),
+      borderRadius: BorderRadius.circular(8),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(title, style: Theme.of(ctx).textTheme.titleSmall),
+            const SizedBox(height: 2),
+            Text(subtitle, style: Theme.of(ctx).textTheme.bodySmall),
+          ],
+        ),
+      ),
+    );
   }
 
   /// What one word's ＋ asks for: its gap if it has one, else another full
@@ -643,9 +751,12 @@ class _WordListEditorScreenState extends State<WordListEditorScreen> {
       textInputAction: TextInputAction.done,
       decoration: InputDecoration(
         border: const OutlineInputBorder(),
-        // Plural, since a field takes several separated by commas — the label is
-        // where that is said, now that there is no helper line under the box.
-        labelText: 'Words in $language',
+        // The label carries the verb as well as the language, since it is the
+        // only thing over the pair now — and the plural, since a field takes
+        // several words separated by commas. A `labelText` rather than a
+        // `hintText` on purpose: a hint disappears the moment you type, which
+        // is exactly when "which box is this?" is worth answering.
+        labelText: 'Add $language words',
         suffixIcon: IconButton(
           icon: const Icon(Icons.add),
           onPressed: _busy ? null : () => _addTypedWords(language, controller),
@@ -771,10 +882,14 @@ class _WordListEditorScreenState extends State<WordListEditorScreen> {
   /// `SafeArea` the banner used to need.
   Widget _footer(BuildContext context, AppState state, AppSettings s, WordList list) {
     final scheme = Theme.of(context).colorScheme;
-    final needs = _needs(more: false);
-    final missing = needs.values.fold<int>(0, (a, b) => a + b);
-    final missingWords = needs.length;
-    final roundTotal = list.words.length * list.perWord;
+    final gap = _needs(more: false);
+    final round = _needs(more: true);
+    // The count goes on the button wherever there is one to give — it is the
+    // one cost a learner cannot work out for themselves. Where a press will
+    // open the scope dialog there are two counts and neither is the answer
+    // yet, so the dialog carries them instead.
+    final decided = _scopeIsSettled(gap, round) ? _settledNeeds(gap, round) : null;
+    final total = decided?.values.fold<int>(0, (a, b) => a + b);
     return Material(
       color: scheme.surface,
       child: DecoratedBox(
@@ -800,35 +915,10 @@ class _WordListEditorScreenState extends State<WordListEditorScreen> {
                       ],
                     ),
                   ),
-                // Which button is which: "generate" alone does not reveal that
-                // the first one leaves finished words alone, and that is the
-                // question a learner asks the moment they add a word to a list
-                // they already generated.
-                Text(
-                  missingWords == 0
-                      ? 'Every word has its ${list.perWord}. "Generate more" adds another round to all of them, in '
-                            'forms they do not have yet.'
-                      : 'Generate only fills the gap — the ${list.words.length - missingWords} words that already '
-                            'have their ${list.perWord} are left untouched, and nothing is paid for them.',
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-                const SizedBox(height: 8),
                 FilledButton.icon(
-                  onPressed: _busy || missing == 0 || !state.hasAiKey ? null : () => _generate(_needs(more: false)),
+                  onPressed: _busy || round.isEmpty || !state.hasAiKey ? null : () => _generatePressed(list),
                   icon: const Icon(Icons.auto_awesome),
-                  label: Text(
-                    missing == 0
-                        ? 'Nothing missing'
-                        : 'Generate $missing sentences for $missingWords ${missingWords == 1 ? 'word' : 'words'}',
-                  ),
-                ),
-                const SizedBox(height: 8),
-                OutlinedButton.icon(
-                  onPressed: _busy || list.words.isEmpty || !state.hasAiKey
-                      ? null
-                      : () => _generate(_needs(more: true)),
-                  icon: const Icon(Icons.add),
-                  label: Text('Generate more: $roundTotal in new forms (all ${list.words.length} words)'),
+                  label: Text(total == null ? 'Generate sentences' : 'Generate $total sentences'),
                 ),
                 if (!state.hasAiKey)
                   Padding(
@@ -860,10 +950,21 @@ class _WordListEditorScreenState extends State<WordListEditorScreen> {
         // the Sentences sheet's `_sbStepper`, the Books reader's): plain −
         // and + either side of a fixed-width value, so the digit cannot shift
         // the buttons under the finger.
+        //
+        // `VisualDensity.compact` is the one place this row departs from the
+        // sheets', and it is what the height actually is: an `IconButton` is a
+        // 24px icon in 8px of padding, floored at `kMinInteractiveDimension`
+        // (48) by `MaterialTapTargetSize.padded` — so beside a 24px label the
+        // buttons alone contribute 24px of air, and no padding of ours is
+        // involved. Compact takes the row to 40, which is still a comfortable
+        // target for a value set once per list. 40 is the floor: below it this
+        // stops being thumbable, and the remaining height is the tap target
+        // rather than decoration.
         Row(
           children: [
             Expanded(child: Text('Sentences per word', style: Theme.of(context).textTheme.titleMedium)),
             IconButton(
+              visualDensity: VisualDensity.compact,
               icon: const Icon(Icons.remove),
               onPressed: _busy || list.perWord <= 1 ? null : () => _save(list.copyWith(perWord: list.perWord - 1)),
             ),
@@ -876,19 +977,26 @@ class _WordListEditorScreenState extends State<WordListEditorScreen> {
               ),
             ),
             IconButton(
+              visualDensity: VisualDensity.compact,
               icon: const Icon(Icons.add),
               onPressed: _busy || list.perWord >= 6 ? null : () => _save(list.copyWith(perWord: list.perWord + 1)),
             ),
           ],
         ),
-        const Divider(height: 24),
+        // No rule between this row and the boxes below it: the stepper and the
+        // two word boxes are one band of controls at the head of the screen,
+        // and a line across the middle of it was dividing them from each other
+        // rather than from anything. 4px, not 0 — the compact `IconButton`
+        // keeps 8px of its own padding under the glyphs, so this is only what
+        // stops the label sitting on the first box's border.
+        const SizedBox(height: 4),
 
         // One box per language: which box you type into *is* the language, so
         // there is no extra control to set and nothing to get wrong. Fill
         // either one — words from both end up in the same list, each
-        // remembering the language it was typed in.
-        Text('Add words', style: Theme.of(context).textTheme.titleMedium),
-        const SizedBox(height: 8),
+        // remembering the language it was typed in. There is no heading above
+        // them: each box's own label says "Add <language> words", which is
+        // what an "Add words" line over the pair was saying a second time.
         _wordBox(context, language: s.knownLanguage, controller: _knownCtrl),
         const SizedBox(height: 8),
         _wordBox(context, language: s.targetLanguage, controller: _targetCtrl),
@@ -896,14 +1004,6 @@ class _WordListEditorScreenState extends State<WordListEditorScreen> {
 
         if (list.words.isNotEmpty) ...[
           Text('Words (${list.words.length})', style: Theme.of(context).textTheme.titleMedium),
-          if (list.sentences.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(top: 4),
-              child: Text(
-                'Seen as "${list.name}" under "$kWordListsGroup"',
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-            ),
           const SizedBox(height: 4),
           // One collapsible per word, which is what folded the old second list
           // — a flat "Generated sentences" section at the foot of the screen —
