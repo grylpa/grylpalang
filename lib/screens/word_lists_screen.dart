@@ -23,6 +23,59 @@ import '../widgets.dart';
 /// Everything here is on demand. Nothing generates on a timer, nothing is
 /// scheduled, and no notification is ever involved — that is the whole point of
 /// the feature existing beside the Active tab rather than inside it.
+/// Accented characters folded onto their bare letters, for comparing one form
+/// of a word with another. Greek tonos and dialytika plus the Latin accents the
+/// app's languages use; final sigma too, since it is the same letter.
+///
+/// Dart has no Unicode normalization, and a table is enough here: this decides
+/// only whether two strings are *the same word*, never what is displayed.
+const Map<String, String> _kBareLetters = {
+  'ά': 'α',
+  'έ': 'ε',
+  'ή': 'η',
+  'ί': 'ι',
+  'ό': 'ο',
+  'ύ': 'υ',
+  'ώ': 'ω',
+  'ϊ': 'ι',
+  'ϋ': 'υ',
+  'ΐ': 'ι',
+  'ΰ': 'υ',
+  'ς': 'σ',
+  'á': 'a',
+  'à': 'a',
+  'â': 'a',
+  'ä': 'a',
+  'ã': 'a',
+  'å': 'a',
+  'é': 'e',
+  'è': 'e',
+  'ê': 'e',
+  'ë': 'e',
+  'í': 'i',
+  'ì': 'i',
+  'î': 'i',
+  'ï': 'i',
+  'ó': 'o',
+  'ò': 'o',
+  'ô': 'o',
+  'ö': 'o',
+  'õ': 'o',
+  'ú': 'u',
+  'ù': 'u',
+  'û': 'u',
+  'ü': 'u',
+  'ñ': 'n',
+  'ç': 'c',
+  'ý': 'y',
+  'ÿ': 'y',
+};
+
+String _foldWord(String s) => s.trim().toLowerCase().split('').map((c) => _kBareLetters[c] ?? c).join();
+
+/// Whether two strings are the same word apart from case and accents.
+bool _sameWordForm(String a, String b) => a.isNotEmpty && b.isNotEmpty && _foldWord(a) == _foldWord(b);
+
 class WordListsScreen extends StatefulWidget {
   /// Subject names already in the bank. A list's name becomes a subject name,
   /// so one that collides would be merged into the bank's own subject by
@@ -452,7 +505,17 @@ class _WordListEditorScreenState extends State<WordListEditorScreen> {
         try {
           final produced = await AiService.generateSentencesForWords(
             apiKey: s.aiApiKey,
-            words: [for (final w in chunk) (word: w.text, language: w.language, avoid: current.formsFor(w.text))],
+            // The language sent is the derived one, not the stored hint: a word
+            // the app has already decided is in the other language must not be
+            // described to the model as being in the box it was typed into.
+            words: [
+              for (final w in chunk)
+                (
+                  word: w.text,
+                  language: _typedInTarget(w, s) ? s.targetLanguage : current.knownLanguage,
+                  avoid: current.formsFor(w.text),
+                ),
+            ],
             perWord: perWord,
             knownLanguage: current.knownLanguage,
             targetLanguage: s.targetLanguage,
@@ -628,9 +691,34 @@ class _WordListEditorScreenState extends State<WordListEditorScreen> {
   /// sentences rather than a correction of the list.
   ({String form, String also}) _formFor(WordListWord w, AppSettings s, {required bool target}) {
     final reported = target ? w.normalizedTarget : w.normalizedKnown;
-    final typedHere = (w.language == s.targetLanguage) == target;
-    if (!typedHere) return (form: reported, also: '');
-    return (form: w.text, also: reported.isNotEmpty && reported != w.text ? reported : '');
+    if (_typedInTarget(w, s) != target) return (form: reported, also: '');
+    if (reported.isEmpty) return (form: w.text, also: '');
+    // The same word, spelled properly: show the corrected form and say nothing.
+    // Normalizing accents and case is what the report is *for*, and a learner
+    // who types Greek without the tonos — which is most of them — would
+    // otherwise have every word flagged.
+    if (_sameWordForm(w.text, reported)) return (form: reported, also: '');
+    return (form: w.text, also: reported);
+  }
+
+  /// Which language a word is really written in.
+  ///
+  /// The box it was typed into is a **hint, not the answer**: the two boxes are
+  /// identical and sit one above the other, so an English word in the Greek box
+  /// is a one-tap mistake and nothing prevents it. What the generation reported
+  /// is the evidence — if the typed text is one of the two forms it came back
+  /// with, that is the language the word is in, whichever box it arrived
+  /// through. Without this the word would sit under the wrong language forever,
+  /// and now that the typed side is shown as typed it would be a Latin word on
+  /// the Greek line with the real Greek demoted into brackets, which is how
+  /// "search" presented itself.
+  ///
+  /// Only when the typed text matches *neither* form does the box stand — and
+  /// that is exactly the substitution case, where the bracket belongs.
+  bool _typedInTarget(WordListWord w, AppSettings s) {
+    if (_sameWordForm(w.text, w.normalizedTarget)) return true;
+    if (_sameWordForm(w.text, w.normalizedKnown)) return false;
+    return w.language == s.targetLanguage;
   }
 
   /// What one word's ＋ will do, in words — the count is the whole point of
