@@ -413,9 +413,7 @@ class _WordListEditorScreenState extends State<WordListEditorScreen> {
       final ok = await showYesNoDialog(
         context,
         title: 'Delete "${_wordTitle(w, context.read<AppState>().settings)}"?',
-        message:
-            'Its $count generated ${count == 1 ? 'sentence' : 'sentences'} go with it, and would have to be '
-            'generated again.',
+        message: 'Its $count generated ${count == 1 ? 'sentence' : 'sentences'} will also be deleted.',
       );
       if (ok != true || !mounted) return;
     }
