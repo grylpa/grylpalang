@@ -102,19 +102,42 @@ Future<void> _importData(BuildContext context) async {
 /// web page routinely brings along and which turn a valid key into a rejected
 /// one with no clue why.
 Future<void> _pasteApiKey(BuildContext context, AppState state, TextEditingController field) async {
-  final data = await Clipboard.getData(Clipboard.kTextPlain);
-  final text = (data?.text ?? '').replaceAll(RegExp(r'\s'), '');
+  final text = await _clipboardKeyCandidate();
   if (!context.mounted) return;
   if (text.isEmpty) {
     lpSnack(context, 'Clipboard is empty. Copy your key first, then come back.', 3500);
     return;
   }
-  // The field holds its own copy of the key, so it has to be told too — the
-  // controller was seeded once from settings and won't follow them.
-  field.text = text;
-  await state.updateSettings(state.settings.copyWith(aiApiKey: text));
+  await _applyApiKey(context, state, field, text);
   if (context.mounted) lpSnack(context, 'Key pasted.', 2000);
 }
+
+/// The clipboard's text with every whitespace character removed.
+///
+/// A copy from a web page routinely brings a trailing newline or a stray space,
+/// which turns a valid key into a rejected one with no clue why.
+Future<String> _clipboardKeyCandidate() async {
+  final data = await Clipboard.getData(Clipboard.kTextPlain);
+  return (data?.text ?? '').replaceAll(RegExp(r'\s'), '');
+}
+
+/// Stores [text] as the key, in settings and in the visible field.
+///
+/// The field holds its own copy — the controller was seeded once from settings
+/// and does not follow them — so both have to be told.
+Future<void> _applyApiKey(BuildContext context, AppState state, TextEditingController field, String text) async {
+  field.text = text;
+  await state.updateSettings(state.settings.copyWith(aiApiKey: text));
+}
+
+/// Whether [s] has the shape of a Google API key: `AIza` and 35 more
+/// characters of the URL-safe alphabet.
+///
+/// Deliberately a shape test and nothing more. It decides only whether the app
+/// may *offer* a clipboard string as a key — a wrong guess costs one declined
+/// dialog, while asking Google whether it is valid costs a network round trip
+/// on every return from the browser. Test key is still what proves a key works.
+bool _looksLikeApiKey(String s) => RegExp(r'^AIza[0-9A-Za-z_-]{35}$').hasMatch(s);
 
 /// Pings every model in the selected chain, one at a time, showing the list up
 /// front with a spinner on whichever is being asked.
@@ -383,6 +406,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final GlobalKey _aiSectionKey = GlobalKey();
   int _seenAiFocusToken = 0;
 
+  /// True between opening the key page and coming back from it.
+  ///
+  /// The clipboard is read **only** in that window. Reading it on every resume
+  /// would be both a privacy smell and a visible one — Android 12+ shows a
+  /// toast naming the app whenever something reads the clipboard — so the read
+  /// happens exactly where the user has just been told to copy something.
+  bool _awaitingKeyFromWeb = false;
+
+  /// Keys already declined in this session, so a "No thanks" is not asked again
+  /// on the next return with the same clipboard.
+  final Set<String> _declinedKeys = {};
+
+  late final AppLifecycleListener _lifecycle;
+
   @override
   void initState() {
     super.initState();
@@ -390,15 +427,71 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _knownCtrl = TextEditingController(text: s.knownLanguage);
     _targetCtrl = TextEditingController(text: s.targetLanguage);
     _apiKeyCtrl = TextEditingController(text: s.aiApiKey);
+    _lifecycle = AppLifecycleListener(onResume: _onResumedFromKeyPage);
   }
 
   @override
   void dispose() {
+    _lifecycle.dispose();
     _knownCtrl.dispose();
     _targetCtrl.dispose();
     _apiKeyCtrl.dispose();
     _scrollCtrl.dispose();
     super.dispose();
+  }
+
+  /// Opens the key page in an in-app browser (a Chrome Custom Tab on Android),
+  /// not an external one: Back returns to this screen instead of leaving the
+  /// app, which is what makes "tap link → Create → Copy → come back" one
+  /// continuous flow.
+  Future<void> _openKeyPage() async {
+    final uri = Uri.parse('https://aistudio.google.com/apikey');
+    _awaitingKeyFromWeb = true;
+    try {
+      await launchUrl(uri, mode: LaunchMode.inAppBrowserView);
+    } catch (_) {
+      // A device with no Custom Tabs-capable browser throws rather than falling
+      // back on its own. An external browser still gets the user there, and the
+      // clipboard offer still works on return — only the Back-returns-here part
+      // is lost.
+      try {
+        await launchUrl(uri, mode: LaunchMode.externalApplication);
+      } catch (e) {
+        _awaitingKeyFromWeb = false;
+        if (mounted) lpSnack(context, 'Could not open the browser: $e', 5000);
+      }
+    }
+  }
+
+  /// Back from the key page: if the clipboard now holds something shaped like a
+  /// key, offer it in one tap rather than making the user find Paste.
+  ///
+  /// It asks rather than applying silently — the key is the one setting that
+  /// costs money to get wrong, and a value appearing in a field nobody touched
+  /// is indistinguishable from a bug. Anything that is not key-shaped, or is
+  /// already the stored key, passes without a word: a dialog saying "that was
+  /// not a key" after a trip the user may have abandoned is pure noise.
+  Future<void> _onResumedFromKeyPage() async {
+    if (!_awaitingKeyFromWeb) return;
+    _awaitingKeyFromWeb = false;
+    final candidate = await _clipboardKeyCandidate();
+    if (!mounted) return;
+    if (!_looksLikeApiKey(candidate)) return;
+    final state = context.read<AppState>();
+    if (candidate == state.settings.aiApiKey.trim() || _declinedKeys.contains(candidate)) return;
+    final masked = '${candidate.substring(0, 8)}…${candidate.substring(candidate.length - 4)}';
+    final use = await showYesNoDialog(
+      context,
+      title: 'Use the key you copied?',
+      message: 'Found a Gemini API key on the clipboard:\n\n$masked\n\nStore it as this app\'s key?',
+    );
+    if (!mounted) return;
+    if (use != true) {
+      _declinedKeys.add(candidate);
+      return;
+    }
+    await _applyApiKey(context, state, _apiKeyCtrl, candidate);
+    if (mounted) lpSnack(context, 'Key saved. "Test key" checks it works.', 3000);
   }
 
   /// Expands the AI-engine card and scrolls it into view. Called when
@@ -614,7 +707,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
               [
                 Text(
                   'This app uses Google Gemini to generate example sentences. '
-                  'You can get a free personal API key (no credit card needed).',
+                  'You can get a free personal API key (no credit card needed). '
+                  'Open the page below, press Create API key, copy it, and come '
+                  'back — the app will offer to store what you copied.',
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
                 const SizedBox(height: 8),
@@ -623,10 +718,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   child: FilledButton.icon(
                     icon: const Icon(Icons.open_in_new),
                     label: const Text('Get a free Gemini API key'),
-                    onPressed: () => launchUrl(
-                      Uri.parse('https://aistudio.google.com/apikey'),
-                      mode: LaunchMode.externalApplication,
-                    ),
+                    onPressed: _openKeyPage,
                   ),
                 ),
                 const SizedBox(height: 12),
