@@ -448,7 +448,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final uri = Uri.parse('https://aistudio.google.com/apikey');
     _awaitingKeyFromWeb = true;
     try {
-      await launchUrl(uri, mode: LaunchMode.inAppBrowserView);
+      // showTitle is the only cosmetic control url_launcher offers over a
+      // Custom Tab, and it earns its place: the toolbar then carries the page
+      // title over the domain, which is the shape nothing else has. A tab in
+      // the default browser's own colours is otherwise hard to tell from that
+      // browser — the real difference (it lives in this app's task, so Back
+      // comes back here) is invisible until you press Back.
+      await launchUrl(
+        uri,
+        mode: LaunchMode.inAppBrowserView,
+        browserConfiguration: const BrowserConfiguration(showTitle: true),
+      );
     } catch (_) {
       // A device with no Custom Tabs-capable browser throws rather than falling
       // back on its own. An external browser still gets the user there, and the
