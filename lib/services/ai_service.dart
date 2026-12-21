@@ -2427,10 +2427,17 @@ For each item below, write exactly $perWord short sentences in L2 that use that
 item's word.
 
 Rules:
-- Each item names the word and the language it was typed in. Normalize it
-  first: if it is in L1, use its ordinary L2 equivalent; if it is in L2, fix its
-  script, accents and spelling and use its dictionary form. Report both in
-  "word_l2" and "word_l1".
+- Each item names the word and the language it was typed in. Settle the L2 word
+  first, and report both forms in "word_l2" and "word_l1".
+  - If the item is in L1, use its ordinary L2 equivalent.
+  - If the item is in L2, that word IS the word. Fix only its script, accents
+    and spelling, and if an inflected form was typed give the dictionary form of
+    that same word. Never swap it for a synonym, a fuller or more standard
+    variant, or a near-equivalent, even where a dictionary lists it under
+    another headword: a colloquial word stays colloquial. If the typed word is
+    already a citation form, "word_l2" is that word unchanged.
+- Every sentence for an item must use the word in "word_l2" itself, never
+  another word in its place.
 - The $perWord sentences for one word must each use a DIFFERENT grammatical form
   of that word — tense, person, number, case, mood, definiteness, degree,
   whichever distinctions the word actually has in L2. Changing the rest of the

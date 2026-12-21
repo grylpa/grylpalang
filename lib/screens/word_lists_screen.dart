@@ -593,7 +593,7 @@ class _WordListEditorScreenState extends State<WordListEditorScreen> {
 
   /// `<language>: <word>` — the language muted, the word plain, a dash where
   /// that side is not known yet.
-  Widget _wordLine(BuildContext context, String language, String value) {
+  Widget _wordLine(BuildContext context, String language, String value, {String also = ''}) {
     final scheme = Theme.of(context).colorScheme;
     return Text.rich(
       TextSpan(
@@ -603,15 +603,35 @@ class _WordListEditorScreenState extends State<WordListEditorScreen> {
             style: TextStyle(color: scheme.onSurfaceVariant),
           ),
           TextSpan(text: value.isEmpty ? '—' : value),
+          if (also.isNotEmpty)
+            TextSpan(
+              text: '  [$also]',
+              style: TextStyle(color: scheme.error),
+            ),
         ],
       ),
     );
   }
 
-  /// The known-language form: what the generation reported, else the word
-  /// itself when that is the box it was typed into.
-  String _knownFormOf(WordListWord w, AppSettings s) =>
-      w.normalizedKnown.isNotEmpty ? w.normalizedKnown : (w.language == s.targetLanguage ? '' : w.text);
+  /// What to show for one of a word's two languages: the form, and a second
+  /// one only where the generation reported something other than what was
+  /// typed.
+  ///
+  /// The language a word was **typed in** always shows the word as typed. It
+  /// used to show whatever the generation reported for that side, and that is
+  /// how a word could disappear from its own row: asked to give the dictionary
+  /// form of a Greek word, a model may answer with the headword a dictionary
+  /// files it under — πάω reported back as πηγαίνω — and the row then named a
+  /// word the learner had never typed, while the sentence group below it was
+  /// still headed by the real one. The typed word is the word; a differing
+  /// report is shown beside it in brackets, because it is evidence about the
+  /// sentences rather than a correction of the list.
+  ({String form, String also}) _formFor(WordListWord w, AppSettings s, {required bool target}) {
+    final reported = target ? w.normalizedTarget : w.normalizedKnown;
+    final typedHere = (w.language == s.targetLanguage) == target;
+    if (!typedHere) return (form: reported, also: '');
+    return (form: w.text, also: reported.isNotEmpty && reported != w.text ? reported : '');
+  }
 
   /// What one word's ＋ will do, in words — the count is the whole point of
   /// the tooltip, since the button's own glyph cannot carry it.
@@ -622,9 +642,6 @@ class _WordListEditorScreenState extends State<WordListEditorScreen> {
         ? 'Generate the $n missing ${n == 1 ? 'sentence' : 'sentences'} for "${w.text}"'
         : 'Generate $n more ${n == 1 ? 'sentence' : 'sentences'} for "${w.text}", in new forms';
   }
-
-  String _targetFormOf(WordListWord w, AppSettings s) =>
-      w.normalizedTarget.isNotEmpty ? w.normalizedTarget : (w.language == s.targetLanguage ? w.text : '');
 
   /// The words to head sentence groups with, in the Words section's own order
   /// so the two lists read against each other.
@@ -694,6 +711,20 @@ class _WordListEditorScreenState extends State<WordListEditorScreen> {
 
         if (list.words.isNotEmpty) ...[
           Text('Words (${list.words.length})', style: Theme.of(context).textTheme.titleMedium),
+          // Said once, here, and only while there is something to say: a
+          // bracketed form is rare enough that a permanent line explaining it
+          // would be noise, and cryptic enough that none at all would be worse.
+          if (list.words.any(
+            (w) => _formFor(w, s, target: true).also.isNotEmpty || _formFor(w, s, target: false).also.isNotEmpty,
+          ))
+            Padding(
+              padding: const EdgeInsets.only(top: 4, bottom: 4),
+              child: Text(
+                'A form in [brackets] is what a generation used in place of the word you typed, so its sentences '
+                'drill that word instead. Delete the word and add it again to redo them.',
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(color: scheme.error),
+              ),
+            ),
           // A row is the word in **both** languages and its sentence count, one
           // per line. Earlier versions put the word on one line and the language
           // it was typed in on the next, which reads as a label for the word
@@ -708,8 +739,18 @@ class _WordListEditorScreenState extends State<WordListEditorScreen> {
               title: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  _wordLine(context, s.knownLanguage, _knownFormOf(w, s)),
-                  _wordLine(context, s.targetLanguage, _targetFormOf(w, s)),
+                  _wordLine(
+                    context,
+                    s.knownLanguage,
+                    _formFor(w, s, target: false).form,
+                    also: _formFor(w, s, target: false).also,
+                  ),
+                  _wordLine(
+                    context,
+                    s.targetLanguage,
+                    _formFor(w, s, target: true).form,
+                    also: _formFor(w, s, target: true).also,
+                  ),
                   Text(
                     list.countFor(w.text) == 0
                         ? 'no sentences yet'
