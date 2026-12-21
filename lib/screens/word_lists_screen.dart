@@ -852,18 +852,31 @@ class _WordListEditorScreenState extends State<WordListEditorScreen> {
       // are pinned below the scroll view now, not at the end of it.
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 72),
       children: [
-        // The ×N control, named as the learner says it: so many sentences per
-        // word, each in a different form.
+        // The sentences-per-word control, named as the learner says it: so
+        // many sentences per word, each in a different form. The readout is
+        // the bare number — the label already says what is being counted, so
+        // an "×" in front of it only repeats the word "per". Built in the
+        // same shape as every other stepper in the app (Listen's `_stepper`,
+        // the Sentences sheet's `_sbStepper`, the Books reader's): plain −
+        // and + either side of a fixed-width value, so the digit cannot shift
+        // the buttons under the finger.
         Row(
           children: [
             Expanded(child: Text('Sentences per word', style: Theme.of(context).textTheme.titleMedium)),
             IconButton(
-              icon: const Icon(Icons.remove_circle_outline),
+              icon: const Icon(Icons.remove),
               onPressed: _busy || list.perWord <= 1 ? null : () => _save(list.copyWith(perWord: list.perWord - 1)),
             ),
-            Text('×${list.perWord}', style: Theme.of(context).textTheme.titleMedium),
+            SizedBox(
+              width: 40,
+              child: Text(
+                '${list.perWord}',
+                textAlign: TextAlign.center,
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+            ),
             IconButton(
-              icon: const Icon(Icons.add_circle_outline),
+              icon: const Icon(Icons.add),
               onPressed: _busy || list.perWord >= 6 ? null : () => _save(list.copyWith(perWord: list.perWord + 1)),
             ),
           ],
@@ -939,7 +952,7 @@ class _WordListEditorScreenState extends State<WordListEditorScreen> {
                 Align(
                   alignment: Alignment.centerLeft,
                   child: TextButton.icon(
-                    icon: const Icon(Icons.add_circle_outline, size: 18),
+                    icon: const Icon(Icons.add, size: 18),
                     label: Text(_addLabel(list, w)),
                     onPressed: _busy || !state.hasAiKey ? null : () => _generateForWord(w),
                   ),
