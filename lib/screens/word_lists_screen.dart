@@ -615,6 +615,7 @@ class _WordListEditorScreenState extends State<WordListEditorScreen> {
               ),
           ],
         ),
+        bottomNavigationBar: list == null ? null : _footer(context, state, s, list),
         // Floating, not stacked in a Column — see WordListsScreen.build.
         body: Stack(
           children: [
@@ -625,7 +626,7 @@ class _WordListEditorScreenState extends State<WordListEditorScreen> {
                   ? const Center(child: Text('This list no longer exists.'))
                   : _body(context, state, s, list),
             ),
-            const Positioned(left: 0, right: 0, bottom: 0, child: SafeArea(top: false, child: AiActivityBanner())),
+            const Positioned(left: 0, right: 0, bottom: 0, child: AiActivityBanner()),
           ],
         ),
       ),
@@ -654,9 +655,11 @@ class _WordListEditorScreenState extends State<WordListEditorScreen> {
     );
   }
 
-  /// `<language>: <word>` — the language muted, the word plain, a dash where
-  /// that side is not known yet.
-  Widget _wordLine(BuildContext context, String language, String value, {String also = ''}) {
+  /// `<label>: <word>` — the label muted, the word plain, a dash where that
+  /// side is not known yet. The label is a language name, except for the
+  /// open body's `Typed` line, which names no language precisely because the
+  /// text on it may not be in either.
+  Widget _wordLine(BuildContext context, String language, String value) {
     final scheme = Theme.of(context).colorScheme;
     return Text.rich(
       TextSpan(
@@ -666,39 +669,31 @@ class _WordListEditorScreenState extends State<WordListEditorScreen> {
             style: TextStyle(color: scheme.onSurfaceVariant),
           ),
           TextSpan(text: value.isEmpty ? '—' : value),
-          if (also.isNotEmpty)
-            TextSpan(
-              text: '  [$also]',
-              style: TextStyle(color: scheme.error),
-            ),
         ],
       ),
     );
   }
 
-  /// What to show for one of a word's two languages: the form, and a second
-  /// one only where the generation reported something other than what was
-  /// typed.
+  /// The word as it should be *read* in [target] ? L2 : L1 — the form the
+  /// generation reported, which is the only one of the two that is in that
+  /// language at all.
   ///
-  /// The language a word was **typed in** always shows the word as typed. It
-  /// used to show whatever the generation reported for that side, and that is
-  /// how a word could disappear from its own row: asked to give the dictionary
-  /// form of a Greek word, a model may answer with the headword a dictionary
-  /// files it under — πάω reported back as πηγαίνω — and the row then named a
-  /// word the learner had never typed, while the sentence group below it was
-  /// still headed by the real one. The typed word is the word; a differing
-  /// report is shown beside it in brackets, because it is evidence about the
-  /// sentences rather than a correction of the list.
-  ({String form, String also}) _formFor(WordListWord w, AppSettings s, {required bool target}) {
+  /// The typed text is the grouping key and nothing else, and is shown only
+  /// until a generation has reported anything: someone without a Greek
+  /// keyboard types `psachno`, someone else types Greek without the tonos, and
+  /// neither belongs on a line labelled with a language name once the real
+  /// pair is known. Before that first generation the typed word is all there
+  /// is, so it stands on its own language's line (`_typedInTarget`) and the
+  /// other side is a dash.
+  ///
+  /// The cost is that a **substitution is no longer visible here** — πάω
+  /// reported back as πηγαίνω now simply reads as πηγαίνω. What guards against
+  /// it is the prompt, which forbids swapping an L2 word for a synonym, a
+  /// fuller variant or another headword; this row no longer second-guesses it.
+  String _formFor(WordListWord w, AppSettings s, {required bool target}) {
     final reported = target ? w.normalizedTarget : w.normalizedKnown;
-    if (_typedInTarget(w, s) != target) return (form: reported, also: '');
-    if (reported.isEmpty) return (form: w.text, also: '');
-    // The same word, spelled properly: show the corrected form and say nothing.
-    // Normalizing accents and case is what the report is *for*, and a learner
-    // who types Greek without the tonos — which is most of them — would
-    // otherwise have every word flagged.
-    if (_sameWordForm(w.text, reported)) return (form: reported, also: '');
-    return (form: w.text, also: reported);
+    if (reported.isNotEmpty) return reported;
+    return _typedInTarget(w, s) == target ? w.text : '';
   }
 
   /// Which language a word is really written in.
@@ -721,47 +716,141 @@ class _WordListEditorScreenState extends State<WordListEditorScreen> {
     return w.language == s.targetLanguage;
   }
 
-  /// What one word's ＋ will do, in words — the count is the whole point of
-  /// the tooltip, since the button's own glyph cannot carry it.
-  String _addTooltip(WordList list, WordListWord w) {
+  /// What one word's ＋ will do, in words. It names no word, since the button
+  /// lives inside that word's own row.
+  String _addLabel(WordList list, WordListWord w) {
     final gap = list.perWord - list.countFor(w.text);
     final n = gap > 0 ? gap : list.perWord;
     return gap > 0
-        ? 'Generate the $n missing ${n == 1 ? 'sentence' : 'sentences'} for "${w.text}"'
-        : 'Generate $n more ${n == 1 ? 'sentence' : 'sentences'} for "${w.text}", in new forms';
+        ? 'Generate the $n missing ${n == 1 ? 'sentence' : 'sentences'}'
+        : 'Generate $n more ${n == 1 ? 'sentence' : 'sentences'}, in new forms';
   }
 
-  /// The words to head sentence groups with, in the Words section's own order
-  /// so the two lists read against each other.
+  /// A closed row's first line: the word in both languages, known first — the
+  /// same order the open body and the two input boxes use.
   ///
-  /// A sentence whose word is no longer in the list cannot normally exist —
-  /// deleting a word takes its sentences with it — but it is listed last
-  /// rather than dropped, since silently hiding sentences that are still being
-  /// played would be the worse failure.
-  List<String> _sentenceOrder(WordList list) {
-    final have = <String>{for (final sent in list.sentences) sent.word};
-    final known = <String>{for (final w in list.words) w.text};
-    // A set literal, so the orphan tail cannot repeat a word once per sentence;
-    // it keeps insertion order, which is what carries the Words section's order
-    // through.
-    return <String>{
-      for (final w in list.words)
-        if (have.contains(w.text)) w.text,
-      for (final sent in list.sentences)
-        if (!known.contains(sent.word)) sent.word,
-    }.toList();
+  /// Deliberately not the text the word was typed as, which is only the
+  /// grouping key: someone without a Greek keyboard types a transliteration,
+  /// someone else types Greek without the tonos, and neither names anything the
+  /// learner will ever hear. Before the first generation there is no pair yet,
+  /// so one side is empty and the row shows the typed word alone — which is
+  /// all there is to show.
+  String _wordTitle(WordListWord w, AppSettings s) {
+    final parts = [
+      for (final target in [false, true])
+        if (_formFor(w, s, target: target).isNotEmpty) _formFor(w, s, target: target),
+    ];
+    return parts.isEmpty ? w.text : parts.join('  ·  ');
   }
 
-  Widget _body(BuildContext context, AppState state, AppSettings s, WordList list) {
+  /// One generated sentence: the target line, its known-language translation,
+  /// and the grammatical form it drills.
+  Widget _sentenceRow(BuildContext context, WordListSentence sent) {
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(sent.tgt),
+          Text(sent.src, style: Theme.of(context).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant)),
+          if (sent.form.isNotEmpty)
+            Text(sent.form, style: Theme.of(context).textTheme.labelSmall?.copyWith(color: scheme.primary)),
+        ],
+      ),
+    );
+  }
+
+  /// The pinned bottom bar: what the two buttons will do, the buttons, and
+  /// whatever the current generation is reporting.
+  ///
+  /// It is the Scaffold's `bottomNavigationBar` rather than the tail of the
+  /// scroll view, which is also what keeps the floating [AiActivityBanner]
+  /// correct for free: the body is laid out above this bar, so the banner's
+  /// `bottom: 0` is the bar's top edge, and the bar carries the bottom
+  /// `SafeArea` the banner used to need.
+  Widget _footer(BuildContext context, AppState state, AppSettings s, WordList list) {
     final scheme = Theme.of(context).colorScheme;
     final needs = _needs(more: false);
     final missing = needs.values.fold<int>(0, (a, b) => a + b);
     final missingWords = needs.length;
     final roundTotal = list.words.length * list.perWord;
+    return Material(
+      color: scheme.surface,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          border: Border(top: BorderSide(color: scheme.outlineVariant)),
+        ),
+        child: SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (_progress != null)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Row(
+                      children: [
+                        tinySpinner(scale: 0.5),
+                        const SizedBox(width: 12),
+                        Text(_progress!, style: Theme.of(context).textTheme.bodyMedium),
+                      ],
+                    ),
+                  ),
+                // Which button is which: "generate" alone does not reveal that
+                // the first one leaves finished words alone, and that is the
+                // question a learner asks the moment they add a word to a list
+                // they already generated.
+                Text(
+                  missingWords == 0
+                      ? 'Every word has its ${list.perWord}. "Generate more" adds another round to all of them, in '
+                            'forms they do not have yet.'
+                      : 'Generate only fills the gap — the ${list.words.length - missingWords} words that already '
+                            'have their ${list.perWord} are left untouched, and nothing is paid for them.',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+                const SizedBox(height: 8),
+                FilledButton.icon(
+                  onPressed: _busy || missing == 0 || !state.hasAiKey ? null : () => _generate(_needs(more: false)),
+                  icon: const Icon(Icons.auto_awesome),
+                  label: Text(
+                    missing == 0
+                        ? 'Nothing missing'
+                        : 'Generate $missing sentences for $missingWords ${missingWords == 1 ? 'word' : 'words'}',
+                  ),
+                ),
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  onPressed: _busy || list.words.isEmpty || !state.hasAiKey
+                      ? null
+                      : () => _generate(_needs(more: true)),
+                  icon: const Icon(Icons.add),
+                  label: Text('Generate more: $roundTotal in new forms (all ${list.words.length} words)'),
+                ),
+                if (!state.hasAiKey)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Text(
+                      'Generating needs a Gemini API key — Settings → AI engine.',
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(color: scheme.error),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _body(BuildContext context, AppState state, AppSettings s, WordList list) {
     return ListView(
-      // The tail clears the floating activity strip, so the Generate buttons
-      // stay readable while a generation is reporting underneath them.
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 96),
+      // The tail clears the floating activity strip only — the Generate buttons
+      // are pinned below the scroll view now, not at the end of it.
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 72),
       children: [
         // The ×N control, named as the learner says it: so many sentences per
         // word, each in a different form.
@@ -779,11 +868,6 @@ class _WordListEditorScreenState extends State<WordListEditorScreen> {
             ),
           ],
         ),
-        Text(
-          'Each word gets ${list.perWord} sentences, every one in a different grammatical form — tense, person, '
-          'number, case. ${list.words.length} words × ${list.perWord} = $roundTotal sentences a round.',
-          style: Theme.of(context).textTheme.bodySmall,
-        ),
         const Divider(height: 24),
 
         // One box per language: which box you type into *is* the language, so
@@ -799,181 +883,72 @@ class _WordListEditorScreenState extends State<WordListEditorScreen> {
 
         if (list.words.isNotEmpty) ...[
           Text('Words (${list.words.length})', style: Theme.of(context).textTheme.titleMedium),
-          // Said once, here, and only while there is something to say: a
-          // bracketed form is rare enough that a permanent line explaining it
-          // would be noise, and cryptic enough that none at all would be worse.
-          if (list.words.any(
-            (w) => _formFor(w, s, target: true).also.isNotEmpty || _formFor(w, s, target: false).also.isNotEmpty,
-          ))
+          if (list.sentences.isNotEmpty)
             Padding(
-              padding: const EdgeInsets.only(top: 4, bottom: 4),
+              padding: const EdgeInsets.only(top: 4),
               child: Text(
-                'A form in [brackets] is what a generation used in place of the word you typed, so its sentences '
-                'drill that word instead. Delete the word and add it again to redo them.',
-                style: Theme.of(context).textTheme.bodySmall?.copyWith(color: scheme.error),
+                'Seen as "${list.name}" under "$kWordListsGroup"',
+                style: Theme.of(context).textTheme.bodySmall,
               ),
             ),
-          // A row is the word in **both** languages and its sentence count, one
-          // per line. Earlier versions put the word on one line and the language
-          // it was typed in on the next, which reads as a label for the word
-          // rather than as one half of a pair — and said nothing about the other
-          // half, which is the one the learner cannot supply. Before a
-          // generation the typed side is filled and the other is a dash; the
-          // generation fills both, since the model normalizes the word and
-          // reports it in each language anyway.
+          const SizedBox(height: 4),
+          // One collapsible per word, which is what folded the old second list
+          // — a flat "Generated sentences" section at the foot of the screen —
+          // into the word it belongs to. Closed, a row is the pair over its
+          // count; open, it is the word's identity and every sentence it has.
+          // Nothing on this screen now needs scrolling past to answer "what did
+          // this word get", which was the whole reason the sentences were
+          // grouped in the first place.
           for (final w in list.words)
-            ListTile(
-              dense: true,
-              title: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  _wordLine(
-                    context,
-                    s.knownLanguage,
-                    _formFor(w, s, target: false).form,
-                    also: _formFor(w, s, target: false).also,
-                  ),
-                  _wordLine(
-                    context,
-                    s.targetLanguage,
-                    _formFor(w, s, target: true).form,
-                    also: _formFor(w, s, target: true).also,
-                  ),
-                  Text(
-                    list.countFor(w.text) == 0
-                        ? 'no sentences yet'
-                        : '${list.countFor(w.text)} ${list.countFor(w.text) == 1 ? 'sentence' : 'sentences'}',
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                ],
+            ExpansionTile(
+              // Keyed by the word, so expanded state follows the row rather
+              // than its position: without it, deleting a word collapses or
+              // re-expands whichever one slides into its place.
+              key: ValueKey(w.text),
+              // Leading chevron, which is what frees `trailing` for the bin.
+              controlAffinity: ListTileControlAffinity.leading,
+              tilePadding: const EdgeInsets.symmetric(horizontal: 4),
+              childrenPadding: const EdgeInsets.fromLTRB(52, 0, 8, 12),
+              expandedCrossAxisAlignment: CrossAxisAlignment.start,
+              title: Text(_wordTitle(w, s)),
+              subtitle: Text(
+                list.countFor(w.text) == 0
+                    ? 'no sentences yet'
+                    : '${list.countFor(w.text)} ${list.countFor(w.text) == 1 ? 'sentence' : 'sentences'}',
+                style: Theme.of(context).textTheme.bodySmall,
               ),
-              // ＋ then bin, the bin staying where it has always been at the
-              // far right: a destructive glyph that moves under the finger
-              // when a row gains a neighbour is how the wrong one gets pressed.
-              trailing: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  IconButton(
-                    tooltip: _addTooltip(list, w),
-                    icon: const Icon(Icons.add_circle_outline),
+              trailing: IconButton(
+                tooltip: 'Delete word',
+                icon: const Icon(Icons.delete),
+                onPressed: _busy ? null : () => _removeWord(w),
+              ),
+              children: [
+                // The typed text has a home here and nowhere else: it is the
+                // grouping key and the thing the learner recognises, but it may
+                // be a transliteration or an untoned spelling, so it cannot
+                // stand on a line labelled with a language name.
+                _wordLine(context, 'Typed', w.text),
+                _wordLine(context, s.knownLanguage, _formFor(w, s, target: false)),
+                _wordLine(context, s.targetLanguage, _formFor(w, s, target: true)),
+                const SizedBox(height: 4),
+                // The per-word ＋, which was an icon in the closed row with its
+                // count only in a tooltip — undiscoverable on a phone, where a
+                // tooltip needs a long press. Inside, it has room to say what
+                // it will do, and it sits above the sentences rather than after
+                // them so its position does not depend on how many there are.
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton.icon(
+                    icon: const Icon(Icons.add_circle_outline, size: 18),
+                    label: Text(_addLabel(list, w)),
                     onPressed: _busy || !state.hasAiKey ? null : () => _generateForWord(w),
                   ),
-                  IconButton(
-                    tooltip: 'Delete word',
-                    icon: const Icon(Icons.delete),
-                    onPressed: _busy ? null : () => _removeWord(w),
-                  ),
-                ],
-              ),
+                ),
+                for (final sent in list.sentences)
+                  if (sent.word == w.text) _sentenceRow(context, sent),
+              ],
             ),
           const SizedBox(height: 16),
-        ],
-
-        if (_progress != null) ...[
-          Row(
-            children: [
-              tinySpinner(scale: 0.5),
-              const SizedBox(width: 12),
-              Text(_progress!, style: Theme.of(context).textTheme.bodyMedium),
-            ],
-          ),
-          const SizedBox(height: 12),
-        ],
-
-        // Two buttons, because the two questions are different: fill the gap, or
-        // add another round on top of what is already there. Both carry their
-        // sentence count — this is the one place the cost of pressing is
-        // knowable in advance — and the line above says which is which, since
-        // "generate" alone does not reveal that the first one leaves finished
-        // words alone. That is the question a learner asks the moment they add
-        // a word to a list they already generated.
-        Text(
-          missingWords == 0
-              ? 'Every word has its ${list.perWord}. "Generate more" adds another round to all of them, in forms '
-                    'they do not have yet.'
-              : 'Generate only fills the gap — the ${list.words.length - missingWords} words that already have their '
-                    '${list.perWord} are left untouched, and nothing is paid for them.',
-          style: Theme.of(context).textTheme.bodySmall,
-        ),
-        const SizedBox(height: 8),
-        FilledButton.icon(
-          onPressed: _busy || missing == 0 || !state.hasAiKey ? null : () => _generate(_needs(more: false)),
-          icon: const Icon(Icons.auto_awesome),
-          label: Text(
-            missing == 0
-                ? 'Nothing missing'
-                : 'Generate $missing sentences for $missingWords ${missingWords == 1 ? 'word' : 'words'}',
-          ),
-        ),
-        const SizedBox(height: 8),
-        OutlinedButton.icon(
-          onPressed: _busy || list.words.isEmpty || !state.hasAiKey ? null : () => _generate(_needs(more: true)),
-          icon: const Icon(Icons.add),
-          label: Text('Generate more: $roundTotal in new forms (all ${list.words.length} words)'),
-        ),
-        if (!state.hasAiKey)
-          Padding(
-            padding: const EdgeInsets.only(top: 8),
-            child: Text(
-              'Generating needs a Gemini API key — Settings → AI engine.',
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(color: scheme.error),
-            ),
-          ),
-        if (list.sentences.isNotEmpty) ...[
-          const Divider(height: 24),
-          Text('Generated sentences (${list.sentences.length})', style: Theme.of(context).textTheme.titleMedium),
-          const SizedBox(height: 4),
-          Text(
-            'Played as the "${list.name}" subject, under "$kWordListsGroup" in the Sentences and Listen pickers. '
-            'Un-check single sentences there, as in any other subject.',
-            style: Theme.of(context).textTheme.bodySmall,
-          ),
-          const SizedBox(height: 8),
-          // Grouped under the word that produced them, rather than listed flat
-          // in the order they arrived. Flat, a round of fifteen is fifteen
-          // unattributed sentences: nothing says which word a sentence is
-          // drilling, which is the one thing worth checking here — whether a
-          // word was given the forms it was supposed to get. Groups follow the
-          // Words section's order so the two read against each other.
-          for (final word in _sentenceOrder(list)) ...[
-            Padding(
-              padding: const EdgeInsets.only(top: 8, bottom: 2),
-              child: Text.rich(
-                TextSpan(
-                  children: [
-                    TextSpan(
-                      text: word,
-                      style: const TextStyle(fontWeight: FontWeight.w600),
-                    ),
-                    TextSpan(
-                      text:
-                          '  ·  ${list.countFor(word)} '
-                          '${list.countFor(word) == 1 ? 'sentence' : 'sentences'}',
-                      style: TextStyle(color: scheme.onSurfaceVariant),
-                    ),
-                  ],
-                ),
-                style: Theme.of(context).textTheme.titleSmall,
-              ),
-            ),
-            for (final sent in list.sentences)
-              if (sent.word == word)
-                Padding(
-                  padding: const EdgeInsets.only(left: 12, top: 4, bottom: 4),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(sent.tgt),
-                      Text(
-                        sent.src,
-                        style: Theme.of(context).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
-                      ),
-                      if (sent.form.isNotEmpty)
-                        Text(sent.form, style: Theme.of(context).textTheme.labelSmall?.copyWith(color: scheme.primary)),
-                    ],
-                  ),
-                ),
-          ],
         ],
       ],
     );
