@@ -2362,10 +2362,14 @@ class _SentenceBankTabState extends State<SentenceBankTab> with AutomaticKeepAli
       itemBuilder: (ctx) => [
         if (ttsSupported()) item('voice', Icons.record_voice_over_outlined, 'Voices'),
         item('settings', Icons.tune, 'Settings'),
+        // Second, under Settings: word lists are where material is *made*, and
+        // the rest of this menu is about material that arrives from somewhere
+        // else — a URL, a device file, the files already loaded. Sitting below
+        // those it read as another import path.
+        item('words', Icons.spellcheck, 'Word lists'),
         item('url', Icons.link, 'Sentence bank URL'),
         item('load', Icons.upload_file, 'Load file from device'),
         item('manage', Icons.folder_open, 'Manage loaded files'),
-        item('words', Icons.spellcheck, 'Word lists'),
         item('format', Icons.help_outline, 'Sentence bank format'),
         item('template', Icons.email_outlined, 'Email starter template'),
         // Greyed rather than hidden when nothing is selected: an item that

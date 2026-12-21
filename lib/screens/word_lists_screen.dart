@@ -404,9 +404,15 @@ class _WordListEditorScreenState extends State<WordListEditorScreen> {
     // while a list is still being curated.
     final count = list.countFor(w.text);
     if (count > 0) {
+      // Named as the row names it — the pair, not `w.text`. The typed string is
+      // the grouping key and may be a transliteration (`psachno`) or an untoned
+      // spelling, so a dialog titled with it can fail to match the row that was
+      // just tapped, which is the one thing a confirmation has to do. A word
+      // with sentences has been generated for by definition, so the pair exists;
+      // `_wordTitle` falls back to the typed text anyway if it somehow does not.
       final ok = await showYesNoDialog(
         context,
-        title: 'Delete "${w.text}"?',
+        title: 'Delete "${_wordTitle(w, context.read<AppState>().settings)}"?',
         message:
             'Its $count generated ${count == 1 ? 'sentence' : 'sentences'} go with it, and would have to be '
             'generated again.',
@@ -1018,10 +1024,10 @@ class _WordListEditorScreenState extends State<WordListEditorScreen> {
               // than its position: without it, deleting a word collapses or
               // re-expands whichever one slides into its place.
               key: ValueKey(w.text),
-              // Leading chevron, which is what frees `trailing` for the bin.
+              // Leading chevron, which is what frees `trailing` for the ＋.
               controlAffinity: ListTileControlAffinity.leading,
               tilePadding: const EdgeInsets.symmetric(horizontal: 4),
-              childrenPadding: const EdgeInsets.fromLTRB(52, 0, 8, 12),
+              childrenPadding: const EdgeInsets.fromLTRB(52, 0, 4, 12),
               expandedCrossAxisAlignment: CrossAxisAlignment.start,
               title: Text(_wordTitle(w, s)),
               subtitle: Text(
@@ -1030,33 +1036,68 @@ class _WordListEditorScreenState extends State<WordListEditorScreen> {
                     : '${list.countFor(w.text)} ${list.countFor(w.text) == 1 ? 'sentence' : 'sentences'}',
                 style: Theme.of(context).textTheme.bodySmall,
               ),
-              trailing: IconButton(
-                tooltip: 'Delete word',
-                icon: const Icon(Icons.delete),
-                onPressed: _busy ? null : () => _removeWord(w),
+              // The Active tab's per-word ＋: the same widget in the same
+              // colours (`IconButton.filledTonal` over `blueIconButtonStyle`),
+              // in the same place — a row's trailing — only smaller, 36px
+              // around an 18px glyph against that one's 48 and 24. Every other
+              // per-word action in the app is a glyph in a trailing, and a
+              // labelled button among the body's text lines was the one that
+              // was not. What it will ask for is in the tooltip, which is the
+              // only place a glyph can carry it; the gap it is offering to
+              // fill is readable anyway from the subtitle's count against the
+              // per-word number at the head of the screen.
+              trailing: IconButton.filledTonal(
+                style: blueIconButtonStyle(context),
+                constraints: const BoxConstraints.tightFor(width: 36, height: 36),
+                padding: EdgeInsets.zero,
+                iconSize: 18,
+                tooltip: _addLabel(list, w),
+                icon: const Icon(Icons.add),
+                onPressed: _busy || !state.hasAiKey ? null : () => _generateForWord(w),
               ),
               children: [
-                // The typed text has a home here and nowhere else: it is the
-                // grouping key and the thing the learner recognises, but it may
-                // be a transliteration or an untoned spelling, so it cannot
-                // stand on a line labelled with a language name.
-                _wordLine(context, 'Typed', w.text),
-                _wordLine(context, s.knownLanguage, _formFor(w, s, target: false)),
-                _wordLine(context, s.targetLanguage, _formFor(w, s, target: true)),
-                const SizedBox(height: 4),
-                // The per-word ＋, which was an icon in the closed row with its
-                // count only in a tooltip — undiscoverable on a phone, where a
-                // tooltip needs a long press. Inside, it has room to say what
-                // it will do, and it sits above the sentences rather than after
-                // them so its position does not depend on how many there are.
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: TextButton.icon(
-                    icon: const Icon(Icons.add, size: 18),
-                    label: Text(_addLabel(list, w)),
-                    onPressed: _busy || !state.hasAiKey ? null : () => _generateForWord(w),
-                  ),
+                // The bin sits at the right edge of this block, directly
+                // under the closed row's ＋ and centred against the three
+                // lines — the two per-word actions on one vertical line, which
+                // is the Active row's arrangement turned on its side. The
+                // tile's `childrenPadding` is 4 on the right rather than 8 so
+                // that edge really is the ＋'s: the closed row is laid out
+                // under `tilePadding`, which is 4.
+                Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          // The typed text has a home here and nowhere else: it
+                          // is the grouping key and the thing the learner
+                          // recognises, but it may be a transliteration or an
+                          // untoned spelling, so it cannot stand on a line
+                          // labelled with a language name.
+                          _wordLine(context, 'Typed', w.text),
+                          _wordLine(context, s.knownLanguage, _formFor(w, s, target: false)),
+                          _wordLine(context, s.targetLanguage, _formFor(w, s, target: true)),
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      // Plain against the ＋'s tonal fill, as the Active row's
+                      // bin is: the filled one is the action being offered,
+                      // and two filled circles would read as a pair of equals.
+                      // Same 36/18 as the ＋, so they line up.
+                      constraints: const BoxConstraints.tightFor(width: 36, height: 36),
+                      padding: EdgeInsets.zero,
+                      iconSize: 18,
+                      tooltip: 'Delete word',
+                      icon: const Icon(Icons.delete),
+                      onPressed: _busy ? null : () => _removeWord(w),
+                    ),
+                  ],
                 ),
+                // The gap the ＋ used to provide between the identity lines and
+                // the sentences; `_sentenceRow`'s own 4px is between sentences,
+                // not before the first one.
+                const SizedBox(height: 4),
                 for (final sent in list.sentences)
                   if (sent.word == w.text) _sentenceRow(context, sent),
               ],
