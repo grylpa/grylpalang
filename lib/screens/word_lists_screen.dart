@@ -515,16 +515,25 @@ class _WordListEditorScreenState extends State<WordListEditorScreen> {
     if (round.isEmpty) return;
     final answer = await _askGenerate(list, gap, round);
     if (answer == null || !mounted) return;
-    // Emptied *before* `_generate`, which re-reads `_list` and builds each
-    // word's `avoid` list from what it finds: clearing through `_save` is
-    // therefore all it takes for the request to go out with no forms held back,
-    // which is what "start over" has to mean.
+    // Deleting first has to mean *different* sentences, not the same ones
+    // again — so the forms being deleted are read off the list before it is
+    // emptied and handed to `_generate` as `alsoAvoid`. Without that the avoid
+    // list goes out empty (it is derived from what the list currently holds)
+    // and the model answers with the forms it reaches for first, which are
+    // precisely the ones just thrown away.
+    var alsoAvoid = const <String, List<String>>{};
     if (answer.clearFirst) {
       final current = _list;
-      if (current != null) await _save(current.copyWith(sentences: const []));
+      if (current != null) {
+        alsoAvoid = {
+          for (final w in current.words)
+            if (current.formsFor(w.text).isNotEmpty) w.text: current.formsFor(w.text),
+        };
+        await _save(current.copyWith(sentences: const []));
+      }
       if (!mounted) return;
     }
-    await _generate(answer.needs);
+    await _generate(answer.needs, alsoAvoid: alsoAvoid);
   }
 
   /// Confirms a generation, and settles what it will ask for.
@@ -578,11 +587,10 @@ class _WordListEditorScreenState extends State<WordListEditorScreen> {
                     controlAffinity: ListTileControlAffinity.leading,
                     contentPadding: EdgeInsets.zero,
                     title: Text('Delete the $have ${have == 1 ? 'sentence' : 'sentences'} already here'),
-                    // Worth saying, since it is the one surprise: the forms a
-                    // word already had are what its `avoid` list is built from,
-                    // and deleting them empties it — so the same forms may well
-                    // come back.
-                    subtitle: const Text('Every word starts from nothing, so the forms it had may come back'),
+                    // The promise that makes the box worth ticking: the forms
+                    // being deleted are remembered across the delete and sent
+                    // as the avoid list, so what comes back is new.
+                    subtitle: const Text('The new ones come back in other forms, not the ones deleted'),
                   ),
                 // Named for what each one *does*, not for which words it
                 // touches: where every word is still short both options cover
@@ -680,11 +688,19 @@ class _WordListEditorScreenState extends State<WordListEditorScreen> {
 
   /// Generates [needs]: how many sentences each named word is to be given.
   ///
+  /// [alsoAvoid] carries forms that are **no longer in the list** but must still
+  /// go out in each word's avoid list. Only the delete-then-generate path uses
+  /// it, and it is the whole of what makes that path worth having: a word's
+  /// avoid list is built from the forms it currently holds, so deleting its
+  /// sentences empties it, and the model then returns the forms it reaches for
+  /// first — the ones just deleted. Remembering them across the delete is what
+  /// turns "start over" into new material rather than the same material again.
+  ///
   /// Taking the map rather than a flag is what lets the two buttons and a
   /// single word's ＋ share one implementation — the chunking, the save-as-it-
   /// lands and the partial-failure handling are the fiddly parts, and a second
   /// copy of them for one word is how they drift.
-  Future<void> _generate(Map<String, int> needs) async {
+  Future<void> _generate(Map<String, int> needs, {Map<String, List<String>> alsoAvoid = const {}}) async {
     final list = _list;
     if (list == null || _busy) return;
     final state = context.read<AppState>();
@@ -731,7 +747,9 @@ class _WordListEditorScreenState extends State<WordListEditorScreen> {
                 (
                   word: w.text,
                   language: _typedInTarget(w, s) ? s.targetLanguage : current.knownLanguage,
-                  avoid: current.formsFor(w.text),
+                  // The forms the list still holds, plus any handed in by a
+                  // caller that has just deleted some — see [alsoAvoid].
+                  avoid: {...current.formsFor(w.text), ...?alsoAvoid[w.text]}.toList(),
                 ),
             ],
             perWord: perWord,
