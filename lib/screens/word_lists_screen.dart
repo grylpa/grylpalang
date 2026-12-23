@@ -367,6 +367,31 @@ class _WordListEditorScreenState extends State<WordListEditorScreen> {
     });
   }
 
+  /// Empties the list of every generated sentence, keeping its words.
+  ///
+  /// The words' reported pair (`normalizedTarget` / `normalizedKnown`) is kept
+  /// too: deleting sentences does not unlearn what the word *is*, so the rows
+  /// go on reading `search  ·  ψάχνω` instead of reverting to a typed string
+  /// and a dash — and the next generation then has the same starting point the
+  /// last one had. With no sentences left the list contributes no bank subject,
+  /// which is why this goes through `_save` like everything else: it sets
+  /// `_changed`, and that is what makes the subject disappear from the Sentences
+  /// and Listen pickers on the way back.
+  Future<void> _clearSentences() async {
+    final list = _list;
+    if (list == null || list.sentences.isEmpty) return;
+    final n = list.sentences.length;
+    final ok = await showYesNoDialog(
+      context,
+      title: 'Delete generated sentences?',
+      message:
+          'All $n ${n == 1 ? 'sentence' : 'sentences'} in this list will be deleted. Its '
+          '${list.words.length} ${list.words.length == 1 ? 'word stays' : 'words stay'}.',
+    );
+    if (ok != true || !mounted) return;
+    await _save(list.copyWith(sentences: const []));
+  }
+
   // ── Words ─────────────────────────────────────────────────────────────────
 
   /// Adds whatever is in [ctrl] as words written in [language].
@@ -473,8 +498,6 @@ class _WordListEditorScreenState extends State<WordListEditorScreen> {
   bool _scopeIsSettled(Map<String, int> gap, Map<String, int> round) =>
       gap.isEmpty || (gap.length == round.length && gap.keys.every((k) => gap[k] == round[k]));
 
-  Map<String, int> _settledNeeds(Map<String, int> gap, Map<String, int> round) => gap.isEmpty ? round : gap;
-
   /// The single Generate button.
   ///
   /// One button, as each word's own ＋ is: from the learner's side the question
@@ -490,74 +513,151 @@ class _WordListEditorScreenState extends State<WordListEditorScreen> {
     final gap = _needs(more: false);
     final round = _needs(more: true);
     if (round.isEmpty) return;
-    if (_scopeIsSettled(gap, round)) {
-      await _generate(_settledNeeds(gap, round));
-      return;
+    final answer = await _askGenerate(list, gap, round);
+    if (answer == null || !mounted) return;
+    // Emptied *before* `_generate`, which re-reads `_list` and builds each
+    // word's `avoid` list from what it finds: clearing through `_save` is
+    // therefore all it takes for the request to go out with no forms held back,
+    // which is what "start over" has to mean.
+    if (answer.clearFirst) {
+      final current = _list;
+      if (current != null) await _save(current.copyWith(sentences: const []));
+      if (!mounted) return;
     }
-    final needs = await _askScope(list, gap, round);
-    if (needs == null || !mounted) return;
-    await _generate(needs);
+    await _generate(answer.needs);
   }
 
-  /// Asks whether a press means the new words or the whole list.
+  /// Confirms a generation, and settles what it will ask for.
   ///
-  /// Both options state their sentence count, which is the whole point of
-  /// asking: the choice is not between two behaviours a learner has to reason
-  /// about but between two prices.
-  Future<Map<String, int>?> _askScope(WordList list, Map<String, int> gap, Map<String, int> round) {
+  /// **Every** press comes through here, including the ones with only one
+  /// possible scope: a generation costs money and minutes, and this is where
+  /// the number of sentences it is about to buy is stated — on the button that
+  /// actually starts it.
+  ///
+  /// The delete-first box and the scope choice share one dialog because they
+  /// are not independent: **ticking the box collapses the choice**. With the
+  /// list emptied every word is short by a whole round, so "only what is
+  /// missing" and "a round for every word" become the same request — so the
+  /// options are hidden while it is ticked rather than left on screen offering
+  /// two routes to one outcome.
+  Future<({Map<String, int> needs, bool clearFirst})?> _askGenerate(
+    WordList list,
+    Map<String, int> gap,
+    Map<String, int> round,
+  ) {
+    final have = list.sentences.length;
+    final settled = _scopeIsSettled(gap, round);
+    final fresh = {for (final w in list.words) w.text: list.perWord};
     final gapTotal = gap.values.fold<int>(0, (a, b) => a + b);
     final roundTotal = round.values.fold<int>(0, (a, b) => a + b);
     final newWords = gap.length;
-    return showDialog<Map<String, int>>(
+    var clearFirst = false;
+    // Where the choice is offered, the **cheaper** scope is what it opens on: a
+    // press meant to top up the words just added must not be the one that pays
+    // for a round of everything. Where it is not offered, `gap.isEmpty` is the
+    // only reading left (nothing is missing, so the press means a round).
+    var roundScope = gap.isEmpty;
+    return showDialog<({Map<String, int> needs, bool clearFirst})>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('How much to generate?'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            // Named for what each one *does*, not for which words it touches:
-            // where every word is still short both options cover the whole
-            // list, and the difference is topping up versus another round.
-            _scopeOption(
-              ctx,
-              title: 'Only what is missing',
-              subtitle:
-                  '$gapTotal ${gapTotal == 1 ? 'sentence' : 'sentences'} — brings $newWords '
-                  '${newWords == 1 ? 'word' : 'words'} up to ${list.perWord}',
-              needs: gap,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) {
+          final choosing = !settled && !clearFirst;
+          final needs = clearFirst ? fresh : (roundScope ? round : gap);
+          final total = needs.values.fold<int>(0, (a, b) => a + b);
+          return AlertDialog(
+            title: const Text('Generate sentences?'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                // No box on a list that has nothing to delete.
+                if (have > 0)
+                  CheckboxListTile(
+                    value: clearFirst,
+                    onChanged: (v) => setLocal(() => clearFirst = v ?? false),
+                    controlAffinity: ListTileControlAffinity.leading,
+                    contentPadding: EdgeInsets.zero,
+                    title: Text('Delete the $have ${have == 1 ? 'sentence' : 'sentences'} already here'),
+                    // Worth saying, since it is the one surprise: the forms a
+                    // word already had are what its `avoid` list is built from,
+                    // and deleting them empties it — so the same forms may well
+                    // come back.
+                    subtitle: const Text('Every word starts from nothing, so the forms it had may come back'),
+                  ),
+                // Named for what each one *does*, not for which words it
+                // touches: where every word is still short both options cover
+                // the whole list, and the difference is topping up versus
+                // another round.
+                if (choosing) ...[
+                  const SizedBox(height: 4),
+                  _scopeOption(
+                    ctx,
+                    selected: !roundScope,
+                    title: 'Only what is missing',
+                    subtitle:
+                        '$gapTotal ${gapTotal == 1 ? 'sentence' : 'sentences'} — brings $newWords '
+                        '${newWords == 1 ? 'word' : 'words'} up to ${list.perWord}',
+                    onTap: () => setLocal(() => roundScope = false),
+                  ),
+                  _scopeOption(
+                    ctx,
+                    selected: roundScope,
+                    title: 'A round for all ${list.words.length} words',
+                    subtitle: '$roundTotal sentences — ${list.perWord} more each, in forms they do not have yet',
+                    onTap: () => setLocal(() => roundScope = true),
+                  ),
+                ],
+              ],
             ),
-            const SizedBox(height: 4),
-            _scopeOption(
-              ctx,
-              title: 'A round for all ${list.words.length} words',
-              subtitle: '$roundTotal sentences — ${list.perWord} more each, in forms they do not have yet',
-              needs: round,
-            ),
-          ],
-        ),
-        actions: [TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('Cancel'))],
+            actions: [
+              TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('Cancel')),
+              FilledButton(
+                onPressed: () => Navigator.of(ctx).pop((needs: needs, clearFirst: clearFirst)),
+                child: Text('Generate $total ${total == 1 ? 'sentence' : 'sentences'}'),
+              ),
+            ],
+          );
+        },
       ),
     );
   }
 
+  /// One scope row: a radio drawn by hand, since `RadioListTile`'s own
+  /// `groupValue`/`onChanged` are deprecated in this Flutter in favour of a
+  /// `RadioGroup` ancestor, and this screen is held at a zero-new-warning
+  /// baseline.
   Widget _scopeOption(
     BuildContext ctx, {
     required String title,
     required String subtitle,
-    required Map<String, int> needs,
+    required bool selected,
+    required VoidCallback onTap,
   }) {
+    final scheme = Theme.of(ctx).colorScheme;
     return InkWell(
-      onTap: () => Navigator.of(ctx).pop(needs),
+      onTap: onTap,
       borderRadius: BorderRadius.circular(8),
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
-        child: Column(
+        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
+        child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(title, style: Theme.of(ctx).textTheme.titleSmall),
-            const SizedBox(height: 2),
-            Text(subtitle, style: Theme.of(ctx).textTheme.bodySmall),
+            Icon(
+              selected ? Icons.radio_button_checked : Icons.radio_button_off,
+              size: 20,
+              color: selected ? scheme.primary : scheme.onSurfaceVariant,
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(title, style: Theme.of(ctx).textTheme.titleSmall),
+                  const SizedBox(height: 2),
+                  Text(subtitle, style: Theme.of(ctx).textTheme.bodySmall),
+                ],
+              ),
+            ),
           ],
         ),
       ),
@@ -731,6 +831,36 @@ class _WordListEditorScreenState extends State<WordListEditorScreen> {
                         if (name != null) await _save(list.copyWith(name: name));
                       },
               ),
+            // The ⋮ carries the one action that is neither typing nor
+            // generating: emptying the list of what it has generated. It is a
+            // menu rather than a second app-bar glyph because a bare bin up
+            // there, one tap from Rename, is the shape of an accident — and
+            // Listen's own ⋮ → *Delete generated texts* is this exact action
+            // under this exact name, down to the glyph.
+            if (list != null)
+              PopupMenuButton<String>(
+                position: PopupMenuPosition.under,
+                tooltip: 'Word list options',
+                onSelected: (v) {
+                  if (v == 'clear') _clearSentences();
+                },
+                itemBuilder: (ctx) => [
+                  // Greyed rather than hidden when there is nothing to delete,
+                  // the house pattern: a row that comes and goes moves the
+                  // others under the finger.
+                  PopupMenuItem<String>(
+                    value: 'clear',
+                    enabled: !_busy && list.sentences.isNotEmpty,
+                    child: Row(
+                      children: [
+                        const Icon(Icons.delete_outline),
+                        const SizedBox(width: 12),
+                        Text('Delete generated sentences (${list.sentences.length})'),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
           ],
         ),
         bottomNavigationBar: list == null ? null : _footer(context, state, s, list),
@@ -892,14 +1022,7 @@ class _WordListEditorScreenState extends State<WordListEditorScreen> {
   /// `SafeArea` the banner used to need.
   Widget _footer(BuildContext context, AppState state, AppSettings s, WordList list) {
     final scheme = Theme.of(context).colorScheme;
-    final gap = _needs(more: false);
     final round = _needs(more: true);
-    // The count goes on the button wherever there is one to give — it is the
-    // one cost a learner cannot work out for themselves. Where a press will
-    // open the scope dialog there are two counts and neither is the answer
-    // yet, so the dialog carries them instead.
-    final decided = _scopeIsSettled(gap, round) ? _settledNeeds(gap, round) : null;
-    final total = decided?.values.fold<int>(0, (a, b) => a + b);
     return Material(
       color: scheme.surface,
       child: DecoratedBox(
@@ -928,7 +1051,10 @@ class _WordListEditorScreenState extends State<WordListEditorScreen> {
                 FilledButton.icon(
                   onPressed: _busy || round.isEmpty || !state.hasAiKey ? null : () => _generatePressed(list),
                   icon: const Icon(Icons.auto_awesome),
-                  label: Text(total == null ? 'Generate sentences' : 'Generate $total sentences'),
+                  // No count here any more: every press opens the dialog, and
+                  // the count depends on what is ticked in it — the dialog's
+                  // own Generate button is where it can be live and true.
+                  label: const Text('Generate sentences'),
                 ),
                 if (!state.hasAiKey)
                   Padding(
