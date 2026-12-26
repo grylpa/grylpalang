@@ -250,15 +250,23 @@ class AiService {
     } catch (_) {}
   }
 
-  /// How much the Listen generators are allowed to think.
+  /// How much a generator whose prompt asks the model to **count** is allowed
+  /// to think.
   ///
-  /// Their prompt asks the model to count new words against a 400-phrase list
-  /// and rewrite anything over budget — reasoning work, not prose. The engine
-  /// default of `low` was chosen to save tokens on short jobs, and on 3.x it
-  /// suppressed exactly the step that keeps the output readable; 2.5 had no such
-  /// cap, which is why its texts came out easier. `medium` is the level 3.8
-  /// itself defaults to.
-  static const String _kListenThinking = 'medium';
+  /// The Listen generators ask it to count new words against a 400-phrase list
+  /// and rewrite anything over budget; `generateSentencesForWords` asks it to
+  /// give each of up to eight words exactly N sentences, each in a different
+  /// grammatical form, none of them on that word's avoid list. Both are
+  /// reasoning work rather than prose. The engine default of `low` was chosen
+  /// to save tokens on short jobs, and on 3.x it suppresses exactly that step;
+  /// 2.5 had no such cap, which is why its output came out easier. `medium` is
+  /// the level 3.8 itself defaults to.
+  ///
+  /// Named for the work and not for Listen since 2026-12-26, which is when the
+  /// word-list generator was found to be doing the same kind of counting at
+  /// `low` — it had simply never been given the level, and a constant named
+  /// after one caller is part of why nobody thought to.
+  static const String _kReasoningThinking = 'medium';
 
   /// Rewrites a request body for the selected engine.
   ///
@@ -1873,7 +1881,7 @@ budget — rewrite it before returning it rather than listing them all.
 
     // Background work, so it gets the long budget: the thing that stops this
     // call is a sustained 503, which two and a half minutes cannot outlast.
-    final resp = await queryModel(apiKey, body, thinking: _kListenThinking, totalWait: _kBulkTotalWait);
+    final resp = await queryModel(apiKey, body, thinking: _kReasoningThinking, totalWait: _kBulkTotalWait);
     final text = requireReplyText(resp, 'generateListeningTexts');
 
     late List<dynamic> list;
@@ -2087,7 +2095,7 @@ Return JSON only.
 
     // Background work, so it gets the long budget: the thing that stops this
     // call is a sustained 503, which two and a half minutes cannot outlast.
-    final resp = await queryModel(apiKey, body, thinking: _kListenThinking, totalWait: _kBulkTotalWait);
+    final resp = await queryModel(apiKey, body, thinking: _kReasoningThinking, totalWait: _kBulkTotalWait);
     final text = requireReplyText(resp, 'generateStory');
 
     late Map<String, dynamic> map;
@@ -2442,10 +2450,20 @@ Rules:
   of that word — tense, person, number, case, mood, definiteness, degree,
   whichever distinctions the word actually has in L2. Changing the rest of the
   sentence while the word itself stays in one form does NOT count.
+- Some words do not have that many forms: an adverb, an indeclinable noun, a
+  word that simply does not inflect that far. Where a word has fewer forms than
+  the sentences asked of it, reuse a form rather than straining — write a
+  plainly different sentence around it and name the form as it really is. Never
+  invent a form the word does not have, never swap the word for one that
+  inflects further, and never call two sentences different forms when they are
+  not. Running out of forms is an ordinary fact about a word, not a failure, and
+  it is not a reason to return fewer sentences than asked for.
 - "form" names the form used, in plain English: "1st person singular past",
   "plural accusative", "comparative". One short phrase, never a sentence.
 - If an item carries "avoid", none of its sentences may use a form already
-  listed there. Reach for a form the word has but the list does not.
+  listed there. Reach for a form the word has but the list does not — and if
+  the list already names every form the word has, the rule above applies:
+  reuse one, in a sentence that differs in everything else.
 - Sentences must be short, simple and natural — everyday wording around the
   word, nothing literary. The word being drilled is the only difficult thing a
   sentence is allowed to contain.
@@ -2503,7 +2521,7 @@ $items
     // Nobody watches this one: the screen reports its own progress per chunk,
     // and a learner who pressed Generate on forty words has gone to do
     // something else. Giving up at 150s would only move the retry to them.
-    final resp = await queryModel(apiKey, body, totalWait: _kBulkTotalWait);
+    final resp = await queryModel(apiKey, body, thinking: _kReasoningThinking, totalWait: _kBulkTotalWait);
     final text = requireReplyText(resp, 'generateSentencesForWords');
     late Object? decoded;
     try {

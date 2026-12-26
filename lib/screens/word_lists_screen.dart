@@ -334,6 +334,15 @@ class _WordListEditorScreenState extends State<WordListEditorScreen> {
   /// since a word at ×6 costs six sentences of the reply.
   static const int _kSentencesPerRequest = 24;
 
+  /// How many requests may fail **in a row** before a generation gives up.
+  ///
+  /// One bad chunk is not a bad run — each request is independent and every
+  /// earlier one is already saved — but two in a row is no longer about the
+  /// words in them: a dead key, an exhausted quota or a model that is down
+  /// refuses every chunk alike, and walking the rest only buys the same
+  /// refusal several more times at up to eight minutes each.
+  static const int _kMaxChunkFailures = 2;
+
   String get _targetLang => context.read<AppState>().settings.targetLanguage;
 
   @override
@@ -720,6 +729,8 @@ class _WordListEditorScreenState extends State<WordListEditorScreen> {
     var done = 0;
     var current = list;
     Object? failure;
+    var failed = 0;
+    var failedInARow = 0;
 
     // Grouped by how many sentences each word needs, because the request takes
     // one count for every word in it; each group is then cut into requests of
@@ -761,6 +772,7 @@ class _WordListEditorScreenState extends State<WordListEditorScreen> {
           await _service.saveWordList(_targetLang, current);
           if (!mounted) return;
           done += produced.length;
+          failedInARow = 0;
           setState(() {
             _list = current;
             _changed = true;
@@ -769,9 +781,17 @@ class _WordListEditorScreenState extends State<WordListEditorScreen> {
         } catch (e) {
           // Whatever earlier chunks produced is already saved — a partial list
           // is worth keeping, and the words it missed are exactly the ones the
-          // next Generate will ask for.
+          // next Generate will ask for. **So the run carries on past this one
+          // (2026-12-26).** It used to `break outer`, which let a single word
+          // the model choked on cost the forty queued behind it — and which hit
+          // a *top-up* hardest, since needs of 1, 2 and 3 make three groups and
+          // so several requests where a fresh list makes one series, each extra
+          // request another chance to end the lot. Only a failure that repeats
+          // stops it; see [_kMaxChunkFailures].
           failure = e;
-          break outer;
+          failed++;
+          failedInARow++;
+          if (failedInARow >= _kMaxChunkFailures) break outer;
         }
       }
     }
@@ -781,10 +801,20 @@ class _WordListEditorScreenState extends State<WordListEditorScreen> {
       _busy = false;
       _progress = null;
     });
-    if (failure != null) {
-      lpSnack(context, '$failure', 6000);
-    } else {
+    if (failure == null) {
       lpSnack(context, 'Added $done sentences', 3000);
+    } else if (done > 0) {
+      // Both halves of a partial run, since either alone misleads: a bare error
+      // hides sentences that were paid for and saved, and a bare count hides
+      // that some words were left short.
+      lpSnack(
+        context,
+        'Added $done ${done == 1 ? 'sentence' : 'sentences'} — '
+        '$failed ${failed == 1 ? 'request' : 'requests'} failed: $failure',
+        6000,
+      );
+    } else {
+      lpSnack(context, '$failure', 6000);
     }
   }
 
