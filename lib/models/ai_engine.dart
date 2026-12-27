@@ -44,16 +44,27 @@ enum AiEngine {
   gemini3(
     id: '3.x',
     label: 'Gemini 3.8',
-    description: 'The default: 3.8 Flash, stepping down through 3.6 Flash to 3.5 Flash-Lite.',
-    // Three links, three models. It was five until 3.7-flash and 3.5-flash were
-    // deprecated into aliases of 3.8 and 3.6 — see the note above on why an
-    // alias is worse than an absence. Every id here is documented stable with
-    // no shutdown date. Deliberately not included: 'gemini-3.1-flash-lite'
-    // (stable, but the only one carrying a real shutdown date, and its own
-    // documented replacement is the lite already at the tail), the Pro models
-    // (another tier — far tighter free-tier allowance, much slower) and
-    // anything '-preview'.
-    models: ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite'],
+    description: 'The default: 3.6 Flash, with 3.8 Flash behind it.',
+    // It was five until 3.7-flash and 3.5-flash were deprecated into aliases of
+    // 3.8 and 3.6 — see the note above on why an alias is worse than an
+    // absence. Every id here is documented stable with no shutdown date.
+    //
+    // **No Lite, anywhere, since 2026-12-27**, and this is a correctness rule
+    // rather than a quality preference. Asked for six forms of θυμάμαι,
+    // `gemini-3.5-flash-lite` answered `θυsάσαι` — a Latin `s` spliced into a
+    // Greek word. Measured across ~200 sentences the rate is about 1 in 200,
+    // which sounds survivable and is not: a 40-word list at three each is 120
+    // sentences, so most lists would carry a corrupted one, and these sentences
+    // are *drilled* — the learner rehearses the misspelling for weeks, in audio
+    // where it cannot even be seen and questioned. Everything else about the
+    // Lite was fine (correct conjugations, correct six-case declensions, 0%
+    // duplicate forms at six-per-word, ~450 tokens/s — 11× the next model up),
+    // which is exactly why this needs writing down: it is fast and almost
+    // always right, and "almost" is the wrong bar for material that is taught.
+    // Deliberately not included for the same reason: 'gemini-3.1-flash-lite'.
+    // The Pro models stay out too (another tier — far tighter free-tier
+    // allowance, much slower), as does anything '-preview'.
+    models: ['gemini-3.8-flash', 'gemini-3.6-flash'],
     // Documented as removed for 3.8. Omitting a parameter is always accepted;
     // sending an unsupported one can 400 — and the worst place to discover that
     // is on the fallback path, so every model in the chain is treated alike.
@@ -93,17 +104,23 @@ enum AiEngine {
     // has to be rewritten alongside [models] anyway; only [id] is stored, so
     // only [id] has to outlive a swap.
     label: 'Gemini 3.6',
-    description: 'The generation below the default: 3.6 Flash, falling back to 3.5 Flash-Lite.',
-    models: ['gemini-3.6-flash', 'gemini-3.5-flash-lite'],
+    description: 'The generation below the default: 3.6 Flash only, with no fallback.',
+    // One link, since the Lite that used to sit behind it is barred (see the
+    // note on the default engine's [models]). That makes this the one engine
+    // with no fallback at all: a 503 on 3.6 fails the call rather than
+    // degrading it. Accepted deliberately — the alternative is a model that
+    // occasionally misspells the word being taught, and a failure the learner
+    // can retry beats material they cannot unlearn. The default engine remains
+    // the one with a spare link.
+    models: ['gemini-3.6-flash'],
     // Every generally-available model has now dropped sampling, so nothing sets
     // this true any more. Kept because it is what *stops* a `temperature` the
     // call sites still pass from reaching the wire, and because the day a model
     // takes one again is the day this has to be expressible.
     acceptsSampling: false,
-    // Both accept 'low'; both also accept 'minimal', which 3.8 does not, and
-    // 3.5-flash-lite defaults to it. Asking for 'low' therefore makes the Lite
-    // think slightly harder than it would by default — which is the point of it
-    // being the last link rather than the first.
+    // 3.6 accepts 'low'. It also accepts 'minimal', which 3.8 does not — but
+    // nothing asks for that, and the reasoning callers override this per call
+    // with `_kReasoningThinking` anyway.
     thinkingLevel: 'low',
   ),
   // Last in the list and deliberately not the default: the 2.5 generation,
@@ -139,7 +156,9 @@ enum AiEngine {
     id: '2.5-pro',
     label: 'Gemini 2.5 Pro',
     description: 'Older, and only for keys that used 2.5 before: 2.5 Pro, falling back through 2.5 Flash.',
-    models: ['gemini-2.5-pro', 'gemini-2.5-flash', 'gemini-2.5-flash-lite'],
+    // No 2.5-flash-lite at the tail, for the reason given on the default
+    // engine's [models]: the bar is on Lite models as a class, not on one id.
+    models: ['gemini-2.5-pro', 'gemini-2.5-flash'],
     // The only engine here that takes one — see the note above, which is the
     // reason this entry exists at all.
     acceptsSampling: true,
@@ -170,6 +189,37 @@ enum AiEngine {
   final List<String> models;
 
   String get primaryModel => models.first;
+
+  /// [models] with the flagship moved to the back, for a caller whose work is
+  /// **bookkeeping rather than writing**.
+  ///
+  /// Measured on this project's key on 2026-12-27, same request (eight words,
+  /// three sentences each, `medium` thinking), timed end to end:
+  ///
+  /// | model                 | latency      | failures   |
+  /// |-----------------------|--------------|------------|
+  /// | `gemini-3.8-flash`    | 147s – 282s  | 2 of 6     |
+  /// | `gemini-3.6-flash`    | 33s – 54s    | 0 of 2     |
+  /// | `gemini-3.5-flash-lite` | 3.4s – 7.2s | fast 503s |
+  ///
+  /// The flagship was **4–8× slower than the model directly below it** and the
+  /// only one that failed expensively: its 503s cost a 300s timeout where the
+  /// Lite's cost 0.7s. On a 40-word list that is sixteen minutes against three
+  /// and a half, for output that scored identically — every model named the
+  /// right forms, honoured the avoid lists and dropped no sentences.
+  ///
+  /// So the flagship is kept as a last resort rather than dropped: if both
+  /// models below it are down it is still the best answer available, and it
+  /// costs nothing while they are up.
+  ///
+  /// A one-link chain is returned untouched, there being nothing to demote.
+  ///
+  /// This guard used to be `length < 3`, to stop a two-link chain leading with
+  /// a Lite. With Lites now barred from every chain (see [models] on the
+  /// default engine) that reason is gone, and the guard had become actively
+  /// harmful: it would have returned the shortened `[3.8-flash, 3.6-flash]`
+  /// untouched and put the flagship back in front, quietly undoing this.
+  List<String> get workhorseChain => models.length < 2 ? models : [...models.skip(1), models.first];
 
   /// Whether `temperature` (and friends) may be sent.
   final bool acceptsSampling;

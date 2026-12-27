@@ -81,12 +81,17 @@ class SentenceBankService {
   ///    themselves on the next look-ahead pass.
   ///  * **Any Lite**, in any generation. Matched on the *name* rather than on
   ///    the chain, so a Lite left behind by a previous engine stays repairable
-  ///    after a switch.
+  ///    after a switch. Since 2026-12-27 no chain contains a Lite at all (see
+  ///    [AiEngine.models]), which makes this rule **purely historical and still
+  ///    necessary**: nothing new can be written by one, and every translation an
+  ///    older build cached from one is exactly what wants repairing — that bar
+  ///    went up because a Lite was caught splicing a Latin letter into a Greek
+  ///    word, and those entries are still sitting in the cache.
   ///  * **A non-primary link of the live chain** — which is the fallback that
   ///    actually produces most of them, and the reason this rule was worth
-  ///    revisiting. The 3.x chain is 3.8-flash → 3.6-flash → 3.5-flash-lite, so
-  ///    a 429 on 3.8 yields `gemini-3.6-flash`: no "lite" anywhere in the name,
-  ///    hence frozen for good under the old rule. The upgrader exists to repair
+  ///    revisiting. The 3.x chain is 3.8-flash → 3.6-flash, so a 429 on 3.8
+  ///    yields `gemini-3.6-flash`: no "lite" anywhere in the name, hence frozen
+  ///    for good under the old rule. The upgrader exists to repair
   ///    what a fallback wrote and was missing the common case — and the more
   ///    often the primary is rate-limited, the more of the cache it missed.
   ///
@@ -597,11 +602,48 @@ class SentenceBankService {
 
   /// Returns subjects sorted by recency: most recently selected first,
   /// then any subjects not yet in history in their original order.
-  Future<List<String>> sortedSubjects(List<String> all) async {
+  ///
+  /// [groups] maps each meta subject to its children, and it is what stops a
+  /// group sinking to the bottom for good. **A meta subject is never itself
+  /// selected** — selecting one selects its children — so
+  /// [recordSubjectSelected] never sees its name and it could never enter the
+  /// history at all. Every group therefore sorted behind every subject that
+  /// had ever been played, in bank order, however recently its own contents had
+  /// been; `kWordListsGroup` sat at the very bottom of that tail because the
+  /// word lists are merged in last. A group stands in for its children in the
+  /// picker — and for the word lists it is the *only* row they get, since their
+  /// leaves are filtered out of the flat list — so it takes **the recency of
+  /// its most recent child**.
+  Future<List<String>> sortedSubjects(List<String> all, {Map<String, List<String>> groups = const {}}) async {
     final history = await _loadSubjectHistory();
-    final historySet = history.toSet();
-    return [...history.where(all.contains), ...all.where((s) => !historySet.contains(s))];
+    // First occurrence wins, so a history that somehow holds a duplicate is
+    // ranked by the most recent of them.
+    final rank = <String, int>{};
+    for (var i = 0; i < history.length; i++) rank.putIfAbsent(history[i], () => i);
+    int rankOf(String name) {
+      var best = rank[name] ?? _kNoRank;
+      for (final child in groups[name] ?? const <String>[]) {
+        final r = rank[child] ?? _kNoRank;
+        if (r < best) best = r;
+      }
+      return best;
+    }
+
+    // Ranked by history position, ties broken by bank order — which is exactly
+    // what the two-part list this replaced produced for a subject with no
+    // children, since everything unranked shares [_kNoRank] and so keeps the
+    // order it came in. `sort` is not stable, hence the explicit index.
+    final order = {for (var i = 0; i < all.length; i++) all[i]: i};
+    final out = [...all];
+    out.sort((a, b) {
+      final byRank = rankOf(a).compareTo(rankOf(b));
+      return byRank != 0 ? byRank : order[a]!.compareTo(order[b]!);
+    });
+    return out;
   }
+
+  /// Sorts behind anything that has a history position.
+  static const int _kNoRank = 1 << 30;
 
   /// Returns the last explicitly selected subject that still exists in [all],
   /// or null if none was saved or it no longer exists.
@@ -790,6 +832,15 @@ class SentenceBankService {
         final n = (v is num) ? v.toInt() : int.tryParse('$v');
         if (k is String && n != null && n > 1) out[k] = n.clamp(2, 5);
       });
+      // The word-list group was renamed on 2026-12-27 and a weight set on it is
+      // read (it floors its children's), so the old key is carried over rather
+      // than orphaned. Read-side only and not written back: the rename is not
+      // worth a migration flag, an install that never weighted the group has
+      // nothing to move, and `saveSubjectImportance` stores the live name the
+      // next time the row is touched. A weight already under the new name wins,
+      // since that one was set deliberately and later.
+      final legacy = out.remove(kWordListsGroupLegacy);
+      if (legacy != null) out.putIfAbsent(kWordListsGroup, () => legacy);
       return out;
     } catch (_) {
       return {};

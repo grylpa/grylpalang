@@ -326,8 +326,15 @@ class AiService {
   // spinner. [_kBulkTotalWait] is the other case.
   static const Duration _maxTotalWait = Duration(seconds: 150);
 
-  /// The budget for a generation nobody is waiting on: the Listen batch and the
-  /// story.
+  /// The budget for a generation that runs to minutes: the Listen batch, the
+  /// story, and the word-list generator.
+  ///
+  /// The third is the one that is genuinely *watched* — `word_lists_screen`
+  /// shows a per-chunk count while it runs — and it holds this budget anyway,
+  /// because 150s is less than one successful chunk took when measured
+  /// (see the call site in `generateSentencesForWords`). A deadline below the
+  /// work's own latency does not make it interactive, it only throws away calls
+  /// that were about to succeed.
   ///
   /// 150s cannot ride out the thing that actually stops these calls. A free-tier
   /// 503 ("this model is currently experiencing high demand") is not a blip —
@@ -476,6 +483,10 @@ class AiService {
     // Everything this call may spend. Defaults to the interactive budget; the
     // background generators pass [_kBulkTotalWait].
     Duration? totalWait,
+    // Start one notch below the flagship — see [AiEngine.workhorseChain], which
+    // carries the measurements. For a generator doing bookkeeping rather than
+    // writing, where the flagship is several times slower for no better answer.
+    bool workhorseFirst = false,
   }) async {
     try {
       body = _adaptBody(body, thinking: thinking);
@@ -483,7 +494,11 @@ class AiService {
       // which must not silently produce a weaker lite translation). It then gets
       // the failure back and can say "try again later" instead of caching worse
       // output.
-      final chain = allowFallback ? engine.models : [engine.primaryModel];
+      // `allowFallback: false` keeps meaning "the primary or nothing", which is
+      // the stronger claim and so wins over [workhorseFirst]: a manual
+      // re-translate must ask the good model or fail, never quietly settle for
+      // a quicker one.
+      final chain = allowFallback ? (workhorseFirst ? engine.workhorseChain : engine.models) : [engine.primaryModel];
       // A model inside its overload cooldown is skipped — but **never all of
       // them**. The cooldown is an optimisation about where to start, not a
       // verdict on whether the chain is usable, and an empty walk would turn a
@@ -2518,10 +2533,28 @@ $items
       },
     };
 
-    // Nobody watches this one: the screen reports its own progress per chunk,
-    // and a learner who pressed Generate on forty words has gone to do
-    // something else. Giving up at 150s would only move the retry to them.
-    final resp = await queryModel(apiKey, body, thinking: _kReasoningThinking, totalWait: _kBulkTotalWait);
+    // Two deliberate choices here, both settled by measurement on 2026-12-27
+    // rather than by argument — see [AiEngine.workhorseChain] for the numbers.
+    //
+    // **`workhorseFirst`**, because this is the one generator whose prompt is
+    // pure bookkeeping, and the flagship was 4–8× slower than the model below it
+    // for output that scored identically. That is the whole of the "generating a
+    // word list takes forever" complaint: a 40-word list went from about sixteen
+    // minutes to three and a half, with nothing else changed.
+    //
+    // **The bulk budget stays**, and the reason is worth recording because the
+    // obvious fix was to cut it: a *successful* chunk on the flagship took 195s,
+    // so the interactive 150s deadline would have killed calls that were going
+    // to land. The budget was never the thing making this slow — it is the
+    // ceiling, and the latency was under it. It stays for the case where both
+    // workhorses are down and the chain reaches the flagship after all.
+    final resp = await queryModel(
+      apiKey,
+      body,
+      thinking: _kReasoningThinking,
+      totalWait: _kBulkTotalWait,
+      workhorseFirst: true,
+    );
     final text = requireReplyText(resp, 'generateSentencesForWords');
     late Object? decoded;
     try {
@@ -2532,6 +2565,7 @@ $items
     if (decoded is! List) badReply(resp, 'generateSentencesForWords', 'reply was not a JSON array');
 
     final out = <({String word, String wordTarget, String wordKnown, String l2, String l1, String form})>[];
+    var corrupted = 0;
     for (final item in decoded) {
       if (item is! Map) continue;
       final raw = item['n'];
@@ -2544,6 +2578,15 @@ $items
         final l2 = (sent['l2'] as String? ?? '').trim();
         final l1 = (sent['l1'] as String? ?? '').trim();
         if (l2.isEmpty || l1.isEmpty) continue;
+        // A sentence whose L2 carries a script-corrupted word is dropped, not
+        // repaired: there is no way to know which letter was meant, and the gap
+        // it leaves is one the next Generate asks for anyway — the screen
+        // already requests exactly what each word is short of. Counted so the
+        // drop is visible in Settings rather than silent.
+        if (looksScriptCorrupted(l2)) {
+          corrupted++;
+          continue;
+        }
         out.add((
           word: words[idx].word,
           wordTarget: wordTarget,
@@ -2554,9 +2597,52 @@ $items
         ));
       }
     }
+    // Recorded even when the rest of the reply was fine, because this is the one
+    // defect that is invisible downstream: the sentence is well-formed JSON, it
+    // uses the right word, and only the spelling is wrong. Without a line in the
+    // failure log, a model that started corrupting text would look healthy.
+    if (corrupted > 0) {
+      noteBadReply(resp, 'generateSentencesForWords', '$corrupted script-corrupted sentence(s) dropped');
+    }
     if (out.isEmpty) badReply(resp, 'generateSentencesForWords', 'reply carried no usable sentences');
     return out;
   }
+
+  /// A token holding letters from **two scripts at once**, which is what a
+  /// corrupted word looks like.
+  ///
+  /// `gemini-3.5-flash-lite` answered `θυsάσαι` for θυμάσαι on 2026-12-27 — a
+  /// Latin `s` inside a Greek word. That model is now barred outright
+  /// ([AiEngine.models]), but the bar fixes the instance and not the class: any
+  /// model can do this, and 48 clean sentences from `gemini-3.6-flash` cannot
+  /// rule out a defect measured at roughly 1 in 200. So the reply is checked
+  /// rather than the model trusted.
+  ///
+  /// Deliberately **within one token**: `το WiFi` is ordinary Greek and must
+  /// pass, while `θυsάσαι` must not. A hyphenated hybrid like `WiFi-ρούτερ` is
+  /// the known false positive, and losing it is the right trade — these
+  /// sentences are *drilled*, in audio, where a misspelling cannot be seen and
+  /// questioned, so a wrongly dropped sentence costs one regeneration while a
+  /// wrongly kept one is rehearsed for weeks.
+  /// The token class is an explicit `\p{L}` and **not** `\w` or `[^\W\d_]`,
+  /// because Dart's `\w` is the ECMAScript **ASCII** class even under
+  /// `unicode: true` — the same trap already recorded for the `\b`-anchored
+  /// Greek abbreviations in `speech_text.dart`. Written the obvious way first,
+  /// this matched nothing at all: every Greek letter fell outside the class, so
+  /// a corrupted word could never satisfy the Greek lookahead. Verified against
+  /// `θυsάσαι`, `kλειδιά` and `παράθuρο` on the catching side and `Το WiFi`,
+  /// `email`, `iPhone` and `OTE Tower` on the passing side.
+  ///
+  /// `{2,}` because a lone letter is a single script by definition: a Latin `H`
+  /// standing in for Eta is a real corruption this cannot see, and widening to
+  /// catch it would flag ordinary initials.
+  static final RegExp _mixedScript = RegExp(
+    r'(?=\p{L}*[\u0370-\u03ff\u1f00-\u1fff])(?=\p{L}*[A-Za-z])\p{L}{2,}',
+    unicode: true,
+  );
+
+  /// Whether [text] contains a word corrupted across two scripts.
+  static bool looksScriptCorrupted(String text) => _mixedScript.hasMatch(text);
 
   static Future<bool> testApiKey(String apiKey) async {
     final key = apiKey.trim();

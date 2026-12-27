@@ -732,6 +732,18 @@ class _WordListEditorScreenState extends State<WordListEditorScreen> {
     var failed = 0;
     var failedInARow = 0;
 
+    // Per-word counts taken **before** the run, because `done` counts what the
+    // model returned and not what the list actually gained. The two differ: a
+    // sentence whose source line already exists is dropped by [_merge] (the bank
+    // keys a subject on that line), and such a drop does not count towards the
+    // word's quota — so a word asked for three could quietly gain two. That is
+    // real and was reported from the field on 2026-12-27, a list of 14s and 15s
+    // where every word should have reached 15. Measuring against the list
+    // catches every cause at once — a dedup drop, a reply that came back short,
+    // and a chunk that failed — rather than instrumenting each separately.
+    int heldFor(WordList l, String word) => l.sentences.where((s) => s.word == word).length;
+    final before = {for (final w in current.words) w.text: heldFor(current, w.text)};
+
     // Grouped by how many sentences each word needs, because the request takes
     // one count for every word in it; each group is then cut into requests of
     // at most [_kSentencesPerRequest] sentences' worth.
@@ -801,15 +813,39 @@ class _WordListEditorScreenState extends State<WordListEditorScreen> {
       _busy = false;
       _progress = null;
     });
+    // What the list really gained, and which words are still owed sentences.
+    final added = current.sentences.length - list.sentences.length;
+    var owed = 0;
+    var shortWords = 0;
+    for (final e in needs.entries) {
+      final gained = heldFor(current, e.key) - (before[e.key] ?? 0);
+      if (gained < e.value) {
+        owed += e.value - gained;
+        shortWords++;
+      }
+    }
+    // Worth saying even when nothing failed, since this is the case that reads as
+    // a bug: the request succeeded, no error was shown, and the counts simply do
+    // not add up. The sentences are not lost — the next press asks for exactly
+    // this gap — so the message says that rather than only naming the shortfall.
+    final shortfall = shortWords == 0
+        ? ''
+        : ' — $shortWords ${shortWords == 1 ? 'word' : 'words'} still short by $owed; '
+              'press Generate again to top up';
+
     if (failure == null) {
-      lpSnack(context, 'Added $done sentences', 3000);
+      lpSnack(
+        context,
+        'Added $added ${added == 1 ? 'sentence' : 'sentences'}$shortfall',
+        shortWords == 0 ? 3000 : 6000,
+      );
     } else if (done > 0) {
       // Both halves of a partial run, since either alone misleads: a bare error
       // hides sentences that were paid for and saved, and a bare count hides
       // that some words were left short.
       lpSnack(
         context,
-        'Added $done ${done == 1 ? 'sentence' : 'sentences'} — '
+        'Added $added ${added == 1 ? 'sentence' : 'sentences'} — '
         '$failed ${failed == 1 ? 'request' : 'requests'} failed: $failure',
         6000,
       );

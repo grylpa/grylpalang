@@ -282,7 +282,7 @@ class _SentenceBankTabState extends State<SentenceBankTab> with AutomaticKeepAli
       _importance = await _service.loadSubjectImportance();
       _sentenceImportance = await _service.loadSentenceImportance();
       _excluded = await _service.loadExcludedSentences(appState.settings.targetLanguage);
-      final sorted = await _service.sortedSubjects(bank.subjectNames);
+      final sorted = await _service.sortedSubjects(bank.subjectNames, groups: _metaGroupsOf(bank));
       // Restore the selection: keep the in-memory set (validated against the new
       // bank) if any, else the persisted set, else default to the first subject.
       final available = bank.subjectNames.toSet();
@@ -492,7 +492,7 @@ class _SentenceBankTabState extends State<SentenceBankTab> with AutomaticKeepAli
       _sourceSentence = _currentSource();
     });
 
-    final sorted = await _service.sortedSubjects(bank.subjectNames);
+    final sorted = await _service.sortedSubjects(bank.subjectNames, groups: _metaGroupsOf(bank));
     if (mounted) setState(() => _sortedSubjectNames = sorted);
 
     // If Active words is selected but not actively auto-playing, drop the cached
@@ -676,15 +676,32 @@ class _SentenceBankTabState extends State<SentenceBankTab> with AutomaticKeepAli
     }
   }
 
-  /// The child subjects of meta [name] that actually exist in the bank.
-  List<String> _metaChildren(String name) {
-    final sub = _bank?.subjects[name];
+  /// The leaf children of meta [name] that actually exist in [bank].
+  static List<String> _childrenOf(SentenceBank bank, String name) {
+    final sub = bank.subjects[name];
     if (sub is! MetaSubject) return const [];
     return [
       for (final r in sub.subjectRefs)
-        if (_bank!.subjects[r] is LeafSubject) r,
+        if (bank.subjects[r] is LeafSubject) r,
     ];
   }
+
+  /// The child subjects of meta [name] that actually exist in the bank.
+  List<String> _metaChildren(String name) {
+    final bank = _bank;
+    return bank == null ? const [] : _childrenOf(bank, name);
+  }
+
+  /// Every meta subject mapped to its children, for
+  /// [SentenceBankService.sortedSubjects] — which needs them because a group is
+  /// never selected in its own right and so has no recency of its own.
+  ///
+  /// Takes the bank rather than reading `_bank`, since the load path sorts
+  /// before it has assigned it.
+  static Map<String, List<String>> _metaGroupsOf(SentenceBank bank) => {
+    for (final n in bank.subjectNames)
+      if (bank.subjects[n] is MetaSubject) n: _childrenOf(bank, n),
+  };
 
   /// Every selectable subject — meta subjects are pure groups (never selected
   /// themselves; selecting one selects its children), so they're excluded.
@@ -778,7 +795,7 @@ class _SentenceBankTabState extends State<SentenceBankTab> with AutomaticKeepAli
     }
     if (!mounted) return;
     if (_bank != null) {
-      final sorted = await _service.sortedSubjects(_bank!.subjectNames);
+      final sorted = await _service.sortedSubjects(_bank!.subjectNames, groups: _metaGroupsOf(_bank!));
       if (mounted) setState(() => _sortedSubjectNames = sorted);
     }
     // Restore the resume sentence (by text) for this exact selection.
@@ -798,7 +815,8 @@ class _SentenceBankTabState extends State<SentenceBankTab> with AutomaticKeepAli
     final bank = _bank;
     if (bank == null) return;
     final all = _sortedSubjectNames;
-    // Word-list subjects are shown **only** inside their "My words" group, not
+    // Word-list subjects are shown **only** inside their [kWordListsGroup]
+    // group, not
     // also as top-level rows. Every subject is normally listed flat with the
     // meta groups expandable over them, which for the bank's own groups is
     // right (a subject can belong to several, and it existed before any group

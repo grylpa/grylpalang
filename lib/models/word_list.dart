@@ -174,4 +174,22 @@ class WordList {
 /// in the picker instead of being scattered through the bank's own subjects.
 /// A meta subject is a pure group: checking it checks its children, which is
 /// what makes "play only my words" one tap.
-const String kWordListsGroup = 'My words';
+/// The meta subject every word list is filed under.
+///
+/// It holds **word lists and nothing else** — "Active words" is a separate
+/// top-level leaf subject built from notification history, never a child of
+/// this. It was called `My words` until 2026-12-27, which read as though it
+/// covered that subject too, sitting as it does a row or two away in the same
+/// sheet.
+const String kWordListsGroup = 'My word lists';
+
+/// What [kWordListsGroup] was called before 2026-12-27.
+///
+/// The group itself is rebuilt from the word-list store on every bank load and
+/// is never persisted, and a meta is never selected, so it appears in neither
+/// the selection nor the recency history. The one place its *name* is stored is
+/// `sentenceBankSubjectImportance`, because a long-press on the group row sets
+/// a weight that acts as a floor for its children — live, not decorative — so
+/// renaming without carrying that entry over would silently un-weight the
+/// lists. [SentenceBankService.loadSubjectImportance] moves it.
+const String kWordListsGroupLegacy = 'My words';
